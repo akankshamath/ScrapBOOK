@@ -17,6 +17,8 @@ let pastedCover = '';
 let coverReadVersion = 0;
 let active = 'all';
 let items = [];
+let storageMode = 'loading';
+const storageStatus = $('#storageStatus');
 
 try {
   const saved = JSON.parse(localStorage.getItem(storageKey));
@@ -26,9 +28,50 @@ try {
   console.error('Could not load the scrapbook', error);
 }
 
-function save(nextItems) {
+function saveLocally(nextItems) {
   localStorage.setItem(storageKey, JSON.stringify(nextItems));
   items = nextItems;
+}
+
+function postEntry(entry) {
+  return fetch('/api/entries', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(entry),
+  });
+}
+
+async function loadEntries() {
+  try {
+    const response = await fetch('/api/entries');
+    const data = await response.json();
+    if (response.status === 503 && data.code === 'neon_unconfigured') {
+      storageMode = 'browser';
+      storageStatus.textContent = 'Saved in this browser. Neon is not configured.';
+      return;
+    }
+    if (!response.ok || !Array.isArray(data)) throw new Error('Database unavailable');
+
+    const migrationKey = 'little-scrapbook-neon-imported';
+    if (items.length && !localStorage.getItem(migrationKey)) {
+      for (const entry of items) {
+        if (!(await postEntry(entry)).ok) throw new Error('Import incomplete');
+      }
+      const refreshed = await fetch('/api/entries');
+      if (!refreshed.ok) throw new Error('Could not reload imported entries');
+      items = await refreshed.json();
+      localStorage.setItem(migrationKey, 'yes');
+    } else {
+      items = data;
+    }
+    storageMode = 'neon';
+    storageStatus.textContent = '';
+  } catch {
+    storageMode = 'unavailable';
+    storageStatus.textContent = 'Could not load Neon entries. Reload to retry.';
+  } finally {
+    render();
+  }
 }
 
 function escapeHTML(value = '') {
@@ -105,6 +148,7 @@ search.addEventListener('input', render);
 $('#sort').addEventListener('change', render);
 for (const button of document.querySelectorAll('#addTop, .add-empty')) {
   button.addEventListener('click', () => {
+    if (!['browser', 'neon'].includes(storageMode)) return;
     form.reset();
     pastedCover = '';
     coverReadVersion++;
@@ -149,20 +193,32 @@ $('.close').addEventListener('click', () => dialog.close());
 grid.addEventListener('error', (event) => {
   if (event.target instanceof HTMLImageElement) event.target.remove();
 }, true);
-grid.addEventListener('click', (event) => {
+grid.addEventListener('click', async (event) => {
   const button = event.target.closest('.delete');
-  if (!button || !confirm('Peel this one out of the scrapbook?')) return;
+  if (!button || !['browser', 'neon'].includes(storageMode) ||
+      !confirm('Peel this one out of the scrapbook?')) return;
+  button.disabled = true;
   try {
-    save(items.filter((entry) => String(entry.id) !== button.dataset.id));
+    if (storageMode === 'neon') {
+      const response = await fetch(`/api/entries?id=${encodeURIComponent(button.dataset.id)}`, {
+        method: 'DELETE',
+      });
+      if (!response.ok) throw new Error('Delete failed');
+      items = items.filter((entry) => String(entry.id) !== button.dataset.id);
+    } else {
+      saveLocally(items.filter((entry) => String(entry.id) !== button.dataset.id));
+    }
     render();
   } catch {
-    alert('Couldn’t remove this entry from browser storage.');
+    button.disabled = false;
+    alert('Couldn’t remove this entry. Try again.');
   }
 });
 
 form.elements.title.addEventListener('input', () => form.elements.title.setCustomValidity(''));
-form.addEventListener('submit', (event) => {
+form.addEventListener('submit', async (event) => {
   event.preventDefault();
+  if ($('.submit').disabled || !['browser', 'neon'].includes(storageMode)) return;
   const data = new FormData(form);
   const title = data.get('title').trim();
   if (!title) {
@@ -184,11 +240,20 @@ form.addEventListener('submit', (event) => {
     note: data.get('note').trim(),
     rating: Number(data.get('rating')),
   };
+  $('.submit').disabled = true;
   try {
-    save([...items, entry]);
+    if (storageMode === 'neon') {
+      const response = await postEntry(entry);
+      if (!response.ok) throw new Error('Save failed');
+      items = [...items, entry];
+    } else {
+      saveLocally([...items, entry]);
+    }
   } catch {
     $('#saveError').hidden = false;
     return;
+  } finally {
+    $('.submit').disabled = false;
   }
   search.value = '';
   if (active !== 'all') active = entry.type;
@@ -196,4 +261,5 @@ form.addEventListener('submit', (event) => {
   render();
 });
 
-render();
+storageStatus.textContent = 'Loading your scrapbook…';
+loadEntries();

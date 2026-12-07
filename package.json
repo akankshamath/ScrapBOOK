@@ -3,7 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node media-scrapbook/server.mjs",
+    "dev": "node --env-file-if-exists=.env media-scrapbook/server.mjs",
     "start": "npm run dev"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2"
   }
 }

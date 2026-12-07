@@ -56,6 +56,7 @@
           </div>
         </div>
         <div class="card-grid" id="cardGrid"></div>
+        <p id="storageStatus" role="status"></p>
         <div class="empty" id="empty" hidden><span>✂</span><h3>Nothing pasted here yet.</h3><p>Start this page with something you loved.</p><button class="ink-button add-empty">+ add the first one</button></div>
       </div>
     </section>
@@ -87,7 +88,7 @@
       <label>My little note<textarea name="note" rows="3" placeholder="What stayed with you?"></textarea></label>
       <fieldset><legend>Rating</legend><div class="rating-input"><input type="radio" id="r5" name="rating" value="5" checked><label for="r5">★</label><input type="radio" id="r4" name="rating" value="4"><label for="r4">★</label><input type="radio" id="r3" name="rating" value="3"><label for="r3">★</label><input type="radio" id="r2" name="rating" value="2"><label for="r2">★</label><input type="radio" id="r1" name="rating" value="1"><label for="r1">★</label></div></fieldset>
       <button class="submit" value="default">paste it in</button>
-      <p id="saveError" role="alert" hidden>Couldn’t save this change in your browser.</p>
+      <p id="saveError" role="alert" hidden>Couldn’t save this entry. Check the details and try again.</p>
     </form>
   </dialog>
   <script src="app.js"></script>

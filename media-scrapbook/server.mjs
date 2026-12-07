@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { createEntriesHandler } from './entries.mjs';
 
 const routes = new Map([
   ['/', ['index.html', 'text/html']],
@@ -11,8 +12,13 @@ const routes = new Map([
 
 const host = '127.0.0.1';
 const port = Number(process.env.PORT ?? 3037);
+const handleEntries = createEntriesHandler(process.env.DATABASE_URL);
 const server = createServer(async (request, response) => {
   const path = request.url.split('?')[0];
+  if (path === '/api/entries') {
+    await handleEntries(request, response);
+    return;
+  }
   const asset = routes.get(path);
   if (!asset) {
     response.writeHead(404).end('Not found');
