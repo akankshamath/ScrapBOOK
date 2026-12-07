@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="A cozy scrapbook for everything you read and watch." />
+  <title>The Little Media Scrapbook</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=DM+Mono:wght@400;500&family=Fraunces:opsz,wght@9..144,600;9..144,700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="journal.css" />
+</head>
+<body>
+  <div class="grain"></div>
+  <header class="topbar">
+    <a class="brand" href="#top" aria-label="Home"><span class="brand-mark">✿</span> the little media scrapbook</a>
+    <button class="ink-button" id="addTop">+ paste in a memory</button>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="tape tape-one"></div>
+      <p class="eyebrow">VOL. 01</p>
+      <h1>Media I’ve<br><em>collected</em> lately.</h1>
+    </section>
+
+    <section class="desk" aria-label="Media scrapbook">
+      <aside class="sidebar">
+        <div class="paper-note">
+          <span class="pin"></span>
+          <p>in my journal</p>
+          <strong id="totalCount">0</strong>
+          <small>entries collected</small>
+        </div>
+        <nav class="filters" aria-label="Filter entries">
+          <button class="filter active" data-filter="all"><span>everything</span><b id="allCount">0</b></button>
+          <button class="filter" data-filter="book"><span>books</span><b id="bookCount">0</b></button>
+          <button class="filter" data-filter="movie"><span>movies</span><b id="movieCount">0</b></button>
+          <button class="filter" data-filter="tv"><span>tv shows</span><b id="tvCount">0</b></button>
+          <button class="filter" data-filter="album"><span>albums</span><b id="albumCount">0</b></button>
+          <button class="filter" data-filter="single"><span>singles</span><b id="singleCount">0</b></button>
+        </nav>
+        <div class="quote-card">“We tell ourselves stories in order to live.”<span>— Joan Didion</span></div>
+      </aside>
+
+      <div class="collection">
+        <div class="collection-head">
+          <div>
+            <p class="label">THE CURRENT SPREAD</p>
+            <h2 id="sectionTitle">Everything</h2>
+          </div>
+          <div class="tools">
+            <label class="search"><span>⌕</span><input id="search" type="search" placeholder="search the pile…" aria-label="Search entries"></label>
+            <select id="sort" aria-label="Sort entries"><option value="recent">most recent</option><option value="rating">highest rated</option><option value="title">A–Z</option></select>
+          </div>
+        </div>
+        <div class="card-grid" id="cardGrid"></div>
+        <div class="empty" id="empty" hidden><span>✂</span><h3>Nothing pasted here yet.</h3><p>Start this page with something you loved.</p><button class="ink-button add-empty">+ add the first one</button></div>
+      </div>
+    </section>
+  </main>
+
+  <footer><span>made with too much tape & not enough shelf space</span><b>✿</b></footer>
+
+  <dialog id="entryDialog">
+    <form id="entryForm" method="dialog">
+      <button class="close" type="button" aria-label="Close">×</button>
+      <p class="label">A NEW SCRAP FOR THE PAGE</p>
+      <h2>Paste in a memory</h2>
+      <div class="type-pills" role="group" aria-label="Entry type">
+        <label><input type="radio" name="type" value="book" checked><span>book</span></label>
+        <label><input type="radio" name="type" value="movie"><span>movie</span></label>
+        <label><input type="radio" name="type" value="tv"><span>tv show</span></label>
+        <label><input type="radio" name="type" value="album"><span>album</span></label>
+        <label><input type="radio" name="type" value="single"><span>single</span></label>
+      </div>
+      <label>Title<input required name="title" placeholder="The story’s name"></label>
+      <label>Creator<input name="creator" placeholder="Author, director, or artist"></label>
+      <label>Cover image URL <input name="cover" type="url" pattern="https?://.+" placeholder="https://…"></label>
+      <label>Or paste a cover image
+        <input id="coverPaste" placeholder="Click here, then press ⌘V or Ctrl+V" readonly aria-describedby="coverFeedback">
+      </label>
+      <p id="coverFeedback" role="status" hidden></p>
+      <label>Format <input name="format" placeholder="Print, ebook, streaming, vinyl…"></label>
+      <div class="form-row"><label>Year<input name="year" type="number" min="1800" max="2100" placeholder="2026"></label><label>Status<select name="status"><option>Finished</option><option>In progress</option><option>Want to try</option></select></label></div>
+      <label>My little note<textarea name="note" rows="3" placeholder="What stayed with you?"></textarea></label>
+      <fieldset><legend>Rating</legend><div class="rating-input"><input type="radio" id="r5" name="rating" value="5" checked><label for="r5">★</label><input type="radio" id="r4" name="rating" value="4"><label for="r4">★</label><input type="radio" id="r3" name="rating" value="3"><label for="r3">★</label><input type="radio" id="r2" name="rating" value="2"><label for="r2">★</label><input type="radio" id="r1" name="rating" value="1"><label for="r1">★</label></div></fieldset>
+      <button class="submit" value="default">paste it in</button>
+      <p id="saveError" role="alert" hidden>Couldn’t save this change in your browser.</p>
+    </form>
+  </dialog>
+  <script src="app.js"></script>
+</body>
+</html>

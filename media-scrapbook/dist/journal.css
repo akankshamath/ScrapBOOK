@@ -1,0 +1,21 @@
+.collection {
+  background-image: linear-gradient(#a3906a28 1px, transparent 1px),
+    linear-gradient(90deg, #a3906a28 1px, transparent 1px);
+  background-size: 19px 19px;
+}
+.media-card { padding: 8px 8px 14px; }
+.cover { height: auto; aspect-ratio: 2 / 3; }
+.cover.music { aspect-ratio: 1; }
+.cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.delete { z-index: 1; opacity: 1; }
+.card-body { text-align: center; }
+.media-format { margin: 4px 0 0; font: 600 1.3rem Caveat, cursive; }
+.type-pills { flex-wrap: wrap; }
+.type-pills input { width: 1px; }
+.type-pills input:focus-visible + span,
+.rating-input input:focus-visible + label { outline: 2px solid var(--blue); }
+.rating-input input { display: block; position: absolute; opacity: 0; width: 1px; }
+@media (max-width: 620px) {
+  .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 10px; }
+  .card-body h3 { overflow-wrap: anywhere; }
+}
