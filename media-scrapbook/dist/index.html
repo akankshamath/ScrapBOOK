@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content="A cozy scrapbook for everything you read and watch." />
-  <title>The Little Media Scrapbook</title>
+  <title>My Media Scrapbook</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=DM+Mono:wght@400;500&family=Fraunces:opsz,wght@9..144,600;9..144,700&display=swap" rel="stylesheet">
@@ -14,17 +14,15 @@
 <body>
   <div class="grain"></div>
   <header class="topbar">
-    <a class="brand" href="#top" aria-label="Home"><span class="brand-mark">✿</span> the little media scrapbook</a>
-    <button class="ink-button" id="addTop">+ paste in a memory</button>
+    <a class="brand" href="#top" aria-label="Home"><span class="brand-mark">✿</span> my media scrapbook</a>
+    <div class="account-actions">
+      <div id="clerkAccount"></div>
+      <button class="ink-button" id="addTop">+ paste in a memory</button>
+    </div>
   </header>
 
   <main id="top">
-    <section class="hero">
-      <div class="tape tape-one"></div>
-      <p class="eyebrow">VOL. 01</p>
-      <h1>Media I’ve<br><em>collected</em> lately.</h1>
-    </section>
-
+    <section id="clerkSignIn" class="clerk-sign-in" aria-label="Sign in" hidden></section>
     <section class="desk" aria-label="Media scrapbook">
       <aside class="sidebar">
         <div class="paper-note">
@@ -41,15 +39,11 @@
           <button class="filter" data-filter="album"><span>albums</span><b id="albumCount">0</b></button>
           <button class="filter" data-filter="single"><span>singles</span><b id="singleCount">0</b></button>
         </nav>
-        <div class="quote-card">“We tell ourselves stories in order to live.”<span>— Joan Didion</span></div>
       </aside>
 
       <div class="collection">
         <div class="collection-head">
-          <div>
-            <p class="label">THE CURRENT SPREAD</p>
-            <h2 id="sectionTitle">Everything</h2>
-          </div>
+          <h1 id="sectionTitle">Everything</h1>
           <div class="tools">
             <label class="search"><span>⌕</span><input id="search" type="search" placeholder="search the pile…" aria-label="Search entries"></label>
             <select id="sort" aria-label="Sort entries"><option value="recent">most recent</option><option value="rating">highest rated</option><option value="title">A–Z</option></select>
@@ -86,9 +80,29 @@
       <label>Format <input name="format" placeholder="Print, ebook, streaming, vinyl…"></label>
       <div class="form-row"><label>Year<input name="year" type="number" min="1800" max="2100" placeholder="2026"></label><label>Status<select name="status"><option>Finished</option><option>In progress</option><option>Want to try</option></select></label></div>
       <label>My little note<textarea name="note" rows="3" placeholder="What stayed with you?"></textarea></label>
-      <fieldset><legend>Rating</legend><div class="rating-input"><input type="radio" id="r5" name="rating" value="5" checked><label for="r5">★</label><input type="radio" id="r4" name="rating" value="4"><label for="r4">★</label><input type="radio" id="r3" name="rating" value="3"><label for="r3">★</label><input type="radio" id="r2" name="rating" value="2"><label for="r2">★</label><input type="radio" id="r1" name="rating" value="1"><label for="r1">★</label></div></fieldset>
+      <label>Rating
+        <select name="rating">
+          <option value="0.5">0.5 out of 5</option>
+          <option value="1">1 out of 5</option>
+          <option value="1.5">1.5 out of 5</option>
+          <option value="2">2 out of 5</option>
+          <option value="2.5">2.5 out of 5</option>
+          <option value="3">3 out of 5</option>
+          <option value="3.5">3.5 out of 5</option>
+          <option value="4">4 out of 5</option>
+          <option value="4.5">4.5 out of 5</option>
+          <option value="5" selected>5 out of 5</option>
+        </select>
+      </label>
       <button class="submit" value="default">paste it in</button>
       <p id="saveError" role="alert" hidden>Couldn’t save this entry. Check the details and try again.</p>
+    </form>
+  </dialog>
+  <dialog id="detailsDialog" aria-labelledby="detailsTitle">
+    <form method="dialog">
+      <button class="close" aria-label="Close details" autofocus>×</button>
+      <h2 id="detailsTitle"></h2>
+      <dl id="detailsFields"></dl>
     </form>
   </dialog>
   <script src="app.js"></script>

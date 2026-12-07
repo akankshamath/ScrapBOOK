@@ -18,6 +18,7 @@ let coverReadVersion = 0;
 let active = 'all';
 let items = [];
 let storageMode = 'loading';
+let clerk;
 const storageStatus = $('#storageStatus');
 
 try {
@@ -33,8 +34,18 @@ function saveLocally(nextItems) {
   items = nextItems;
 }
 
+async function entriesFetch(path = '/api/entries', options = {}) {
+  const headers = new Headers(options.headers);
+  if (clerk) {
+    const token = await clerk.session?.getToken();
+    if (!token) throw new Error('Sign in first');
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  return fetch(path, { ...options, headers });
+}
+
 function postEntry(entry) {
-  return fetch('/api/entries', {
+  return entriesFetch('/api/entries', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(entry),
@@ -43,7 +54,15 @@ function postEntry(entry) {
 
 async function loadEntries() {
   try {
-    const response = await fetch('/api/entries');
+    const response = await entriesFetch();
+    if (response.status === 401 || response.status === 403) {
+      storageMode = 'unavailable';
+      items = [];
+      storageStatus.textContent = response.status === 403
+        ? 'This journal is only available to its owner.'
+        : 'Your session could not be verified. Sign in again.';
+      return;
+    }
     const data = await response.json();
     if (response.status === 503 && data.code === 'neon_unconfigured') {
       storageMode = 'browser';
@@ -57,7 +76,7 @@ async function loadEntries() {
       for (const entry of items) {
         if (!(await postEntry(entry)).ok) throw new Error('Import incomplete');
       }
-      const refreshed = await fetch('/api/entries');
+      const refreshed = await entriesFetch();
       if (!refreshed.ok) throw new Error('Could not reload imported entries');
       items = await refreshed.json();
       localStorage.setItem(migrationKey, 'yes');
@@ -89,24 +108,27 @@ function coverURL(value) {
   }
 }
 
+function ratingStars(rating) {
+  const full = Math.floor(rating);
+  const half = rating % 1 === 0.5;
+  return '★'.repeat(full) + (half ? '<span class="half-star">☆</span>' : '') +
+    '☆'.repeat(5 - Math.ceil(rating));
+}
+
 function card(entry) {
   const [, label, icon] = types[entry.type];
   const url = coverURL(entry.cover);
   const music = ['album', 'single'].includes(entry.type);
-  const meta = [entry.creator, entry.year].filter(Boolean).map(escapeHTML).join(' · ');
   return `<article class="media-card">
-    <div class="cover ${music ? 'music' : ''}" style="--card:${/^#[0-9a-f]{6}$/i.test(entry.color) ? entry.color : '#687e75'}">
+    <button type="button" class="cover open-entry ${music ? 'music' : ''}" data-entry-id="${escapeHTML(entry.id)}" aria-label="View details for ${escapeHTML(entry.title)}" style="--card:${/^#[0-9a-f]{6}$/i.test(entry.color) ? entry.color : '#687e75'}">
       <span class="cover-icon" aria-hidden="true">${icon}</span>
       ${url ? `<img src="${escapeHTML(url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
-      <button class="delete" data-id="${escapeHTML(entry.id)}" aria-label="Delete ${escapeHTML(entry.title)}">×</button>
-    </div>
+    </button>
+    <button class="delete" data-id="${escapeHTML(entry.id)}" aria-label="Delete ${escapeHTML(entry.title)}">×</button>
     <div class="card-body">
-      <div class="stars" role="img" aria-label="${entry.rating} out of 5 stars">${'★'.repeat(entry.rating)}${'☆'.repeat(5 - entry.rating)}</div>
-      <p class="media-format">${label}${entry.format ? ` · ${escapeHTML(entry.format)}` : ''}</p>
+      <div class="stars" role="img" aria-label="${entry.rating} out of 5 stars">${ratingStars(entry.rating)}</div>
       <h3>${escapeHTML(entry.title)}</h3>
-      ${meta ? `<p class="meta">${meta}</p>` : ''}
-      ${entry.note ? `<p class="note">${escapeHTML(entry.note)}</p>` : ''}
-      <span class="status">${escapeHTML(entry.status)}</span>
+      <p class="media-format">${label}</p>
     </div>
   </article>`;
 }
@@ -193,6 +215,34 @@ $('.close').addEventListener('click', () => dialog.close());
 grid.addEventListener('error', (event) => {
   if (event.target instanceof HTMLImageElement) event.target.remove();
 }, true);
+
+function showDetails(entry) {
+  $('#detailsTitle').textContent = entry.title;
+  const logged = new Date(entry.date);
+  const fields = [
+    ['Type', types[entry.type][1]],
+    ['Rating', `${entry.rating} out of 5`],
+    [{ book: 'Author', movie: 'Director', tv: 'Creator', album: 'Artist', single: 'Artist' }[entry.type], entry.creator],
+    ['Release year', entry.year],
+    ['Format', entry.format],
+    ['Status', entry.status],
+    ['Logged', Number.isFinite(logged.getTime()) ? logged.toLocaleDateString() : ''],
+    ['Notes', entry.note],
+  ];
+  $('#detailsFields').innerHTML = fields.filter(([, value]) => value).map(([label, value]) =>
+    `<dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd>`
+  ).join('');
+  $('#detailsDialog').showModal();
+}
+
+grid.addEventListener('click', (event) => {
+  const tile = event.target.closest('.media-card');
+  if (!tile || event.target.closest('.delete')) return;
+  const id = tile.querySelector('.open-entry').dataset.entryId;
+  const entry = items.find((item) => String(item.id) === id);
+  if (entry) showDetails(entry);
+});
+
 grid.addEventListener('click', async (event) => {
   const button = event.target.closest('.delete');
   if (!button || !['browser', 'neon'].includes(storageMode) ||
@@ -200,7 +250,7 @@ grid.addEventListener('click', async (event) => {
   button.disabled = true;
   try {
     if (storageMode === 'neon') {
-      const response = await fetch(`/api/entries?id=${encodeURIComponent(button.dataset.id)}`, {
+      const response = await entriesFetch(`/api/entries?id=${encodeURIComponent(button.dataset.id)}`, {
         method: 'DELETE',
       });
       if (!response.ok) throw new Error('Delete failed');
@@ -262,4 +312,54 @@ form.addEventListener('submit', async (event) => {
 });
 
 storageStatus.textContent = 'Loading your scrapbook…';
-loadEntries();
+function loadClerkScript(src, key) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src;
+    script.crossOrigin = 'anonymous';
+    if (key) script.dataset.clerkPublishableKey = key;
+    script.onload = resolve;
+    script.onerror = reject;
+    document.head.append(script);
+  });
+}
+
+async function start() {
+  try {
+    const response = await fetch('/api/auth-config');
+    if (!response.ok) throw new Error('Could not load sign-in settings');
+    const config = await response.json();
+    if (config.enabled) {
+      if (!config.publishableKey) throw new Error('Clerk setup is incomplete');
+      const encodedHost = config.publishableKey.replace(/^pk_(test|live)_/, '');
+      const domain = atob(encodedHost).replace(/\$$/, '');
+      if (!/^[\w-]+(?:\.[\w-]+)+$/.test(domain)) throw new Error('Invalid Clerk domain');
+      await Promise.all([
+        loadClerkScript(`https://${domain}/npm/@clerk/ui@1/dist/ui.browser.js`),
+        loadClerkScript(`https://${domain}/npm/@clerk/clerk-js@6/dist/clerk.browser.js`, config.publishableKey),
+      ]);
+      clerk = window.Clerk;
+      await clerk.load({ ui: { ClerkUI: window.__internal_ClerkUICtor } });
+
+      if (!clerk.session) {
+        $('.desk').hidden = true;
+        $('#addTop').hidden = true;
+        const signIn = $('#clerkSignIn');
+        signIn.hidden = false;
+        clerk.mountSignIn(signIn, { routing: 'hash', forceRedirectUrl: '/' });
+        return;
+      }
+      clerk.mountUserButton($('#clerkAccount'));
+      const initialSessionId = clerk.session.id;
+      clerk.addListener(({ session }) => {
+        if (session?.id !== initialSessionId) location.reload();
+      });
+    }
+    await loadEntries();
+  } catch {
+    storageMode = 'unavailable';
+    storageStatus.textContent = 'Could not start sign-in. Check Clerk settings and reload.';
+  }
+}
+
+start();

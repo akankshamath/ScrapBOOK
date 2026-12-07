@@ -7,6 +7,7 @@
     "start": "npm run dev"
   },
   "dependencies": {
+    "@clerk/backend": "^3.36.2",
     "@neondatabase/serverless": "^1.2.2"
   }
 }

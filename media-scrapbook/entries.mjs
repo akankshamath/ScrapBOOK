@@ -14,7 +14,8 @@ function validCover(cover) {
 function parseEntry(entry) {
   if (!entry || !idPattern.test(String(entry.id)) || !types.has(entry.type) ||
       !statuses.has(entry.status) || !Number.isSafeInteger(entry.date) || entry.date < 0 ||
-      !Number.isInteger(entry.rating) || entry.rating < 1 || entry.rating > 5 ||
+      typeof entry.rating !== 'number' || !Number.isInteger(entry.rating * 2) ||
+      entry.rating < 0.5 || entry.rating > 5 ||
       typeof entry.title !== 'string' || !entry.title.trim() || !validCover(entry.cover)) {
     return null;
   }
@@ -34,7 +35,7 @@ function parseEntry(entry) {
   return result;
 }
 
-export function createEntriesHandler(databaseURL) {
+export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
   const sql = databaseURL ? neon(databaseURL) : null;
   let schema;
 
@@ -44,11 +45,12 @@ export function createEntriesHandler(databaseURL) {
       'Cache-Control': 'no-store',
     }).end(JSON.stringify(body));
 
-    // This server is for a personal journal and accepts only local, same-origin requests.
+    // Hosted requests already passed the journal password check.
     const host = request.headers.host ?? '';
-    if (!/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(host) ||
-        (request.headers.origin && request.headers.origin !== `http://${host}`)) {
-      return respond(403, { error: 'Only local requests are allowed.' });
+    const protocol = hosted ? 'https' : 'http';
+    if ((!hosted && !/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(host)) ||
+        (request.headers.origin && request.headers.origin !== `${protocol}://${host}`)) {
+      return respond(403, { error: 'Only same-origin requests are allowed.' });
     }
     if (!sql) return respond(503, { code: 'neon_unconfigured' });
     if (!['GET', 'POST', 'DELETE'].includes(request.method)) {
@@ -57,11 +59,16 @@ export function createEntriesHandler(databaseURL) {
     }
 
     try {
-      schema ??= sql`CREATE TABLE IF NOT EXISTS scrapbook_entries (
-        id text PRIMARY KEY,
-        entry jsonb,
-        logged_at bigint NOT NULL
-      )`.catch((error) => {
+      schema ??= sql.transaction([
+        sql`CREATE TABLE IF NOT EXISTS scrapbook_entries (
+          id text PRIMARY KEY,
+          entry jsonb,
+          logged_at bigint NOT NULL
+        )`,
+        sql`ALTER TABLE scrapbook_entries
+          ADD COLUMN IF NOT EXISTS title text GENERATED ALWAYS AS (entry ->> 'title') STORED,
+          ADD COLUMN IF NOT EXISTS date timestamptz GENERATED ALWAYS AS (to_timestamp(logged_at / 1000.0)) STORED`,
+      ]).catch((error) => {
         schema = undefined;
         throw error;
       });
