@@ -8,14 +8,20 @@ const types = {
 };
 const $ = (selector) => document.querySelector(selector);
 const grid = $('#cardGrid');
+const rightGrid = $('#rightCardGrid');
+const collection = $('.collection');
 const dialog = $('#entryDialog');
 const form = $('#entryForm');
-const filters = [...document.querySelectorAll('.filter')];
+const bookSection = $('#bookSection');
+const sections = Array.from(bookSection.options, ({ value, text }) => ({ value, text }));
 const search = $('#search');
 const coverFeedback = $('#coverFeedback');
 let pastedCover = '';
 let coverReadVersion = 0;
 let active = 'all';
+let leftPageCapacity = 8;
+const previousPage = $('#previousPage');
+const nextPage = $('#nextPage');
 let items = [];
 let storageMode = 'loading';
 let clerk;
@@ -137,37 +143,75 @@ function render() {
   const term = search.value.trim().toLowerCase();
   const sort = $('#sort').value;
   const shown = items.filter((entry) =>
-    (active === 'all' || entry.type === active) &&
+    (active === 'all' || entry.type === active ||
+      (active === 'current' && entry.status === 'In progress')) &&
     [entry.title, entry.creator, entry.note, entry.format].join(' ').toLowerCase().includes(term)
   );
   shown.sort((a, b) => {
     if (sort === 'rating') return b.rating - a.rating;
     if (sort === 'title') return a.title.localeCompare(b.title);
-    return b.date - a.date;
+    return sort === 'recent' ? b.date - a.date : a.date - b.date;
   });
 
-  grid.innerHTML = shown.map(card).join('');
+  const middle = leftPageCapacity;
+  grid.innerHTML = shown.slice(0, middle).map(card).join('');
+  rightGrid.innerHTML = shown.slice(middle).map(card).join('');
+  grid.scrollTop = 0;
+  rightGrid.scrollTop = 0;
+  const sectionIndex = sections.findIndex(({ value }) => value === active);
+  previousPage.disabled = sectionIndex === 0;
+  nextPage.disabled = sectionIndex === sections.length - 1;
+  $('#leftPageNumber').textContent = sectionIndex * 2 + 1;
+  $('#rightPageNumber').textContent = sectionIndex * 2 + 2;
   $('#empty').hidden = shown.length > 0;
-  $('#empty h3').textContent = term ? 'No matching entries.' : 'Nothing pasted here yet.';
-  $('#totalCount').textContent = items.length;
-  $('#sectionTitle').textContent = types[active]?.[0] ?? 'Everything';
-  for (const button of filters) {
-    const type = button.dataset.filter;
-    button.classList.toggle('active', type === active);
-    button.setAttribute('aria-pressed', String(type === active));
-    button.querySelector('b').textContent = type === 'all'
-      ? items.length : items.filter((entry) => entry.type === type).length;
+  $('#empty').textContent = term ? 'No matching entries.' :
+    active === 'current' ? 'Nothing in progress yet.' : 'Nothing pasted here yet.';
+  $('#sectionTitle').textContent = sections[sectionIndex].text;
+  bookSection.value = active;
+}
+
+new ResizeObserver(() => {
+  if (!grid.clientWidth) return;
+  const style = getComputedStyle(grid);
+  const columns = style.gridTemplateColumns.trim().split(/\s+/).length;
+  const rows = Number(style.getPropertyValue('--journal-rows'));
+  const capacity = Math.max(1, columns * rows);
+  if (capacity !== leftPageCapacity) {
+    leftPageCapacity = capacity;
+    render();
+  }
+}).observe(grid);
+
+bookSection.addEventListener('change', () => {
+  active = bookSection.value;
+  search.value = '';
+  render();
+});
+search.addEventListener('input', render);
+$('#sort').addEventListener('change', render);
+
+function turnPage(direction) {
+  const trigger = direction > 0 ? nextPage : previousPage;
+  if (trigger.disabled) return;
+  const sectionIndex = sections.findIndex(({ value }) => value === active);
+  active = sections[sectionIndex + direction].value;
+  search.value = '';
+  render();
+  if (trigger.disabled) (direction > 0 ? previousPage : nextPage).focus();
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    document.querySelectorAll('.book-leaf').forEach((leaf) =>
+      leaf.getAnimations().forEach((animation) => animation.cancel())
+    );
+    const leaf = $(direction > 0 ? '.right-leaf' : '.left-leaf');
+    leaf.animate([
+      { transform: `perspective(1400px) rotateY(${direction * -67}deg)`, filter: 'brightness(.82)' },
+      { transform: 'perspective(1400px) rotateY(0deg)', filter: 'brightness(1)' },
+    ], { duration: 420, easing: 'cubic-bezier(.2,.75,.3,1)' });
   }
 }
 
-for (const button of filters) {
-  button.addEventListener('click', () => {
-    active = button.dataset.filter;
-    render();
-  });
-}
-search.addEventListener('input', render);
-$('#sort').addEventListener('change', render);
+previousPage.addEventListener('click', () => turnPage(-1));
+nextPage.addEventListener('click', () => turnPage(1));
 for (const button of document.querySelectorAll('#addTop, .add-empty')) {
   button.addEventListener('click', () => {
     if (!['browser', 'neon'].includes(storageMode)) return;
@@ -177,7 +221,8 @@ for (const button of document.querySelectorAll('#addTop, .add-empty')) {
     coverFeedback.hidden = true;
     $('.submit').disabled = false;
     $('#saveError').hidden = true;
-    if (active !== 'all') form.elements.type.value = active;
+    if (active === 'current') form.elements.status.value = 'In progress';
+    if (types[active]) form.elements.type.value = active;
     dialog.showModal();
   });
 }
@@ -212,7 +257,7 @@ $('#coverPaste').addEventListener('paste', (event) => {
   reader.readAsDataURL(image);
 });
 $('.close').addEventListener('click', () => dialog.close());
-grid.addEventListener('error', (event) => {
+collection.addEventListener('error', (event) => {
   if (event.target instanceof HTMLImageElement) event.target.remove();
 }, true);
 
@@ -235,7 +280,7 @@ function showDetails(entry) {
   $('#detailsDialog').showModal();
 }
 
-grid.addEventListener('click', (event) => {
+collection.addEventListener('click', (event) => {
   const tile = event.target.closest('.media-card');
   if (!tile || event.target.closest('.delete')) return;
   const id = tile.querySelector('.open-entry').dataset.entryId;
@@ -243,7 +288,7 @@ grid.addEventListener('click', (event) => {
   if (entry) showDetails(entry);
 });
 
-grid.addEventListener('click', async (event) => {
+collection.addEventListener('click', async (event) => {
   const button = event.target.closest('.delete');
   if (!button || !['browser', 'neon'].includes(storageMode) ||
       !confirm('Peel this one out of the scrapbook?')) return;
@@ -306,7 +351,8 @@ form.addEventListener('submit', async (event) => {
     $('.submit').disabled = false;
   }
   search.value = '';
-  if (active !== 'all') active = entry.type;
+  if (active === 'current' && entry.status !== 'In progress') active = entry.type;
+  if (types[active]) active = entry.type;
   dialog.close();
   render();
 });
@@ -346,7 +392,7 @@ async function start() {
         $('#addTop').hidden = true;
         const signIn = $('#clerkSignIn');
         signIn.hidden = false;
-        clerk.mountSignIn(signIn, { routing: 'hash', forceRedirectUrl: '/' });
+        clerk.mountSignIn($('#clerkSignInMount'), { routing: 'hash', forceRedirectUrl: '/' });
         return;
       }
       clerk.mountUserButton($('#clerkAccount'));

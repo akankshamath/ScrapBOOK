@@ -13,50 +13,52 @@
 </head>
 <body>
   <div class="grain"></div>
-  <header class="topbar">
-    <a class="brand" href="#top" aria-label="Home"><span class="brand-mark">✿</span> my media scrapbook</a>
-    <div class="account-actions">
-      <div id="clerkAccount"></div>
-      <button class="ink-button" id="addTop">+ paste in a memory</button>
-    </div>
-  </header>
-
   <main id="top">
-    <section id="clerkSignIn" class="clerk-sign-in" aria-label="Sign in" hidden></section>
+    <section id="clerkSignIn" class="clerk-sign-in" aria-label="Sign in" hidden>
+      <div id="clerkSignInMount"></div>
+    </section>
     <section class="desk" aria-label="Media scrapbook">
-      <aside class="sidebar">
-        <div class="paper-note">
-          <span class="pin"></span>
-          <p>in my journal</p>
-          <strong id="totalCount">0</strong>
-          <small>entries collected</small>
-        </div>
-        <nav class="filters" aria-label="Filter entries">
-          <button class="filter active" data-filter="all"><span>everything</span><b id="allCount">0</b></button>
-          <button class="filter" data-filter="book"><span>books</span><b id="bookCount">0</b></button>
-          <button class="filter" data-filter="movie"><span>movies</span><b id="movieCount">0</b></button>
-          <button class="filter" data-filter="tv"><span>tv shows</span><b id="tvCount">0</b></button>
-          <button class="filter" data-filter="album"><span>albums</span><b id="albumCount">0</b></button>
-          <button class="filter" data-filter="single"><span>singles</span><b id="singleCount">0</b></button>
-        </nav>
-      </aside>
-
-      <div class="collection">
-        <div class="collection-head">
-          <h1 id="sectionTitle">Everything</h1>
-          <div class="tools">
-            <label class="search"><span>⌕</span><input id="search" type="search" placeholder="search the pile…" aria-label="Search entries"></label>
-            <select id="sort" aria-label="Sort entries"><option value="recent">most recent</option><option value="rating">highest rated</option><option value="title">A–Z</option></select>
+      <div class="collection book-spread">
+        <section class="book-leaf left-leaf" aria-label="Left page">
+          <h1 id="sectionTitle" aria-live="polite">Everything</h1>
+          <p id="storageStatus" role="status"></p>
+          <p id="empty" hidden>Nothing pasted here yet.</p>
+          <div class="card-grid" id="cardGrid"></div>
+          <div class="book-controls">
+            <button type="button" id="previousPage" disabled>Previous page</button>
+            <span id="leftPageNumber" class="folio">1</span>
           </div>
-        </div>
-        <div class="card-grid" id="cardGrid"></div>
-        <p id="storageStatus" role="status"></p>
-        <div class="empty" id="empty" hidden><span>✂</span><h3>Nothing pasted here yet.</h3><p>Start this page with something you loved.</p><button class="ink-button add-empty">+ add the first one</button></div>
+        </section>
+        <section class="book-leaf right-leaf" aria-label="Right page">
+          <div class="book-tools">
+            <button class="ink-button" id="addTop">+ paste in a memory</button>
+            <div id="clerkAccount"></div>
+            <details class="book-index">
+              <summary>Index &amp; search</summary>
+              <div class="tools">
+                <select id="bookSection" aria-label="Jump to category">
+                  <option value="all">Everything</option>
+                  <option value="current">Currently consuming</option>
+                  <option value="book">Books</option>
+                  <option value="movie">Movies</option>
+                  <option value="tv">TV shows</option>
+                  <option value="album">Albums</option>
+                  <option value="single">Singles</option>
+                </select>
+                <label class="search"><span>⌕</span><input id="search" type="search" placeholder="Search this section" aria-label="Search entries"></label>
+                <select id="sort" aria-label="Sort entries"><option value="oldest" selected>oldest added</option><option value="recent">newest added</option><option value="rating">highest rated</option><option value="title">A–Z</option></select>
+              </div>
+            </details>
+          </div>
+          <div class="card-grid" id="rightCardGrid"></div>
+          <div class="book-controls">
+            <span id="rightPageNumber" class="folio">2</span>
+            <button type="button" id="nextPage">Next page</button>
+          </div>
+        </section>
       </div>
     </section>
   </main>
-
-  <footer><span>not enough shelf space</span><b>✿</b></footer>
 
   <dialog id="entryDialog">
     <form id="entryForm" method="dialog">

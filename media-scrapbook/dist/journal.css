@@ -1,13 +1,11 @@
 .collection { container-type: inline-size; }
-.account-actions { display: flex; align-items: center; gap: 14px; }
-main:has(.clerk-sign-in:not([hidden])) { min-height: calc(100dvh - 72px); }
 .clerk-sign-in:not([hidden]) {
   display: grid;
   place-items: center;
-  min-height: calc(100dvh - 72px);
+  min-height: calc(100dvh - 48px);
   padding: 32px 16px;
 }
-.clerk-sign-in > * { justify-self: center; max-width: 100%; }
+.clerk-sign-in > * { width: fit-content; max-width: 100%; }
 .desk[hidden], #addTop[hidden] { display: none; }
 .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 14px; }
 @container (min-width: 430px) {
@@ -25,8 +23,8 @@ main:has(.clerk-sign-in:not([hidden])) { min-height: calc(100dvh - 72px); }
     linear-gradient(90deg, #a3906a28 1px, transparent 1px);
   background-size: 19px 19px;
 }
-.collection-head h1 {
-  margin: 0;
+.book-leaf h1 {
+  margin: 0 0 20px;
   font: 700 clamp(2.25rem, 5vw, 3.5rem)/1 Caveat, cursive;
   letter-spacing: 0;
   color: #693b49;
@@ -80,7 +78,105 @@ main:has(.clerk-sign-in:not([hidden])) { min-height: calc(100dvh - 72px); }
 .rating-input input:focus-visible + label { outline: 2px solid var(--blue); }
 .rating-input input { display: block; position: absolute; opacity: 0; width: 1px; }
 @media (max-width: 620px) {
-  main:has(.clerk-sign-in:not([hidden])),
-  .clerk-sign-in:not([hidden]) { min-height: calc(100dvh - 64px); }
   .card-grid { gap: 16px 10px; }
+}
+.desk {
+  display: block;
+  min-height: 0;
+  border: 1px solid #70464e;
+  border-radius: 12px 18px 18px 12px;
+  padding: 8px 9px 14px;
+  background: #9c626a;
+  box-shadow: 0 12px 26px #3d241f53;
+}
+main#top {
+  max-width: none;
+  width: min(1440px, calc(100% - 32px));
+  min-height: 0;
+  margin: 16px auto;
+  background: transparent;
+  box-shadow: none;
+}
+.book-spread {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  isolation: isolate;
+  padding: 0;
+  background: #73564a;
+  border-radius: 8px;
+  box-shadow: 0 3px #d6c1aa, 0 6px #bba089, 0 8px #e9d8c4;
+}
+.book-leaf {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: calc(100dvh - 58px);
+  min-height: 0;
+  padding: clamp(10px, 2.5dvh, 28px) clamp(10px, 3vw, 42px);
+  background-color: #fff8e9;
+  background-image: linear-gradient(#a3906a28 1px, transparent 1px),
+    linear-gradient(90deg, #a3906a28 1px, transparent 1px);
+  background-size: 19px 19px;
+}
+.left-leaf {
+  transform-origin: right center;
+  border-radius: 8px 2px 2px 8px;
+  box-shadow: inset -17px 0 20px -20px #5b4136;
+  border-right: 1px solid #ae9580;
+}
+.right-leaf {
+  transform-origin: left center;
+  border-radius: 2px 8px 8px 2px;
+  box-shadow: inset 17px 0 20px -20px #5b4136;
+}
+.book-leaf .card-grid {
+  --tile-width: clamp(48px, 12dvh, 92px);
+  --journal-rows: 2;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile-width)), var(--tile-width)));
+  justify-content: start;
+  align-content: start;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 4px;
+  gap: 10px 12px;
+}
+.book-leaf .media-card { width: 100%; min-width: 0; }
+.book-leaf .cover-icon { font-size: clamp(1.5rem, 6dvh, 3rem); }
+.book-leaf .card-body { padding-top: 5px; }
+.book-leaf .card-body h3 { font-size: clamp(.8rem, 2dvh, 1rem); }
+.book-leaf .media-format { font-size: 1rem; }
+@media (max-height: 550px) {
+  .book-leaf .card-grid { --journal-rows: 1; }
+}
+.book-controls, .book-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.book-tools { flex-wrap: wrap; justify-content: flex-end; margin-bottom: 20px; }
+.book-index { max-width: 100%; color: #693b49; }
+.book-index summary { cursor: pointer; font-size: .875rem; }
+.book-index[open] { flex: 1 0 100%; }
+.book-index .tools { flex-wrap: wrap; margin-top: 10px; }
+.book-index .tools > * { min-width: 0; max-width: 100%; }
+.book-index .search input { min-width: 0; }
+.book-controls { flex-shrink: 0; margin-top: auto; padding-top: 12px; }
+.folio { font: 600 1.25rem Caveat, cursive; color: #693b49; }
+.book-leaf #empty { color: var(--muted); font: 600 1.3rem Caveat, cursive; }
+#storageStatus:empty { display: none; }
+.book-controls button {
+  color: #693b49;
+  background: #fff9ed;
+  border: 1px solid #b08a91;
+  border-radius: 5px;
+  padding: 7px 9px;
+  cursor: pointer;
+}
+.book-controls button:disabled { opacity: .5; cursor: default; }
+@media (max-width: 620px) {
+  .desk { padding: 4px 4px 8px; }
+  .book-controls button, .book-tools .ink-button { font-size: .75rem; }
+  .book-leaf h1 { font-size: clamp(1.6rem, 7vw, 2.25rem); }
 }
