@@ -31,10 +31,12 @@
         </section>
         <section class="book-leaf right-leaf" aria-label="Right page">
           <div class="book-tools">
-            <button class="ink-button" id="addTop">+ paste in a memory</button>
+            <button class="book-tool" type="button" id="addTop" aria-label="Add an entry" title="Add an entry">+</button>
             <div id="clerkAccount"></div>
             <details class="book-index">
-              <summary>Index &amp; search</summary>
+              <summary class="book-tool" aria-label="Index and search" title="Index and search">
+                <span class="bookmark-icon" aria-hidden="true"></span>
+              </summary>
               <div class="tools">
                 <select id="bookSection" aria-label="Jump to category">
                   <option value="all">Everything</option>

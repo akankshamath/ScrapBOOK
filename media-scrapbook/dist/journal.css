@@ -155,13 +155,43 @@ main#top {
   justify-content: space-between;
   gap: 10px;
 }
-.book-tools { flex-wrap: wrap; justify-content: flex-end; margin-bottom: 20px; }
-.book-index { max-width: 100%; color: #693b49; }
-.book-index summary { cursor: pointer; font-size: .875rem; }
-.book-index[open] { flex: 1 0 100%; }
-.book-index .tools { flex-wrap: wrap; margin-top: 10px; }
+.book-tools { position: relative; z-index: 2; justify-content: flex-end; gap: 4px; margin-bottom: 16px; }
+.book-tool {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #693b49;
+  font: 1.5rem/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+.book-tool:hover, .book-index[open] > summary { background: #eedbd4; }
+.book-tool:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+.book-index summary { list-style: none; }
+.book-index summary::-webkit-details-marker { display: none; }
+.bookmark-icon {
+  width: 13px;
+  height: 17px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%);
+}
+.book-index .tools {
+  position: absolute;
+  inset: 100% 0 auto auto;
+  width: min(240px, calc(100vw - 60px));
+  display: grid;
+  padding: 12px;
+  background: #fff8e9;
+  border: 1px solid #cbb8a1;
+  border-radius: 8px;
+  box-shadow: 0 6px 18px #3d241f30;
+}
 .book-index .tools > * { min-width: 0; max-width: 100%; }
-.book-index .search input { min-width: 0; }
+.book-index .search input { min-width: 0; width: 100%; }
 .book-controls { flex-shrink: 0; margin-top: auto; padding-top: 12px; }
 .folio { font: 600 1.25rem Caveat, cursive; color: #693b49; }
 .book-leaf #empty { color: var(--muted); font: 600 1.3rem Caveat, cursive; }
@@ -177,6 +207,6 @@ main#top {
 .book-controls button:disabled { opacity: .5; cursor: default; }
 @media (max-width: 620px) {
   .desk { padding: 4px 4px 8px; }
-  .book-controls button, .book-tools .ink-button { font-size: .75rem; }
+  .book-controls button { font-size: .75rem; }
   .book-leaf h1 { font-size: clamp(1.6rem, 7vw, 2.25rem); }
 }
