@@ -44,7 +44,10 @@ export function createScrapbookHandler({ databaseURL, hosted = false, password, 
       return response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
         .end(JSON.stringify({ enabled: clerkEnabled, publishableKey: clerkClient ? publishableKey : null }));
     }
-    if (route === 'entries' || url.pathname === '/api/entries') {
+    const isLookup = url.pathname === '/api/lookup';
+    const isRecommendations = url.pathname === '/api/recommendations';
+    const isCovers = url.pathname === '/api/entry-covers';
+    if (isLookup || isRecommendations || isCovers || route === 'entries' || url.pathname === '/api/entries') {
       if (clerkEnabled) {
         if (!clerkClient) return response.writeHead(503).end('Clerk is not configured.');
         const authorization = request.headers.authorization;
@@ -63,7 +66,7 @@ export function createScrapbookHandler({ databaseURL, hosted = false, password, 
           return response.writeHead(401).end('Could not verify your session.');
         }
       }
-      return entries(request, response);
+      return entries(request, response, { lookup: isLookup, recommendations: isRecommendations, covers: isCovers });
     }
 
     const filename = route ?? (url.pathname === '/' ? 'index.html' : url.pathname.slice(1));

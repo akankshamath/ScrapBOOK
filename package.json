@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node --env-file-if-exists=.env media-scrapbook/server.mjs",
+    "dev": "node --watch --env-file-if-exists=.env media-scrapbook/server.mjs",
     "start": "npm run dev"
   },
   "dependencies": {

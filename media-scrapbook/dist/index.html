@@ -14,15 +14,47 @@
 <body>
   <div class="grain"></div>
   <main id="top">
-    <section id="clerkSignIn" class="clerk-sign-in" aria-label="Sign in" hidden>
-      <div id="clerkSignInMount"></div>
+    <p id="journalStartup" role="status">Opening your scrapbook…</p>
+    <section id="clerkSignIn" class="clerk-sign-in" aria-label="Scrapbook account" hidden>
+      <div class="auth-collage">
+        <h1>My media<br>scrapbook</h1>
+        <span class="auth-sticker flower" aria-hidden="true">✿</span>
+        <span class="auth-sticker sparkle" aria-hidden="true">✦</span>
+        <figure class="quote-scrap">
+          <blockquote>“There’s no place like home.”</blockquote>
+          <figcaption><cite>The Wizard of Oz</cite></figcaption>
+        </figure>
+        <figure class="quote-scrap ticket">
+          <blockquote>“Here’s looking at you, kid.”</blockquote>
+          <figcaption><cite>Casablanca</cite></figcaption>
+        </figure>
+      </div>
+      <div class="auth-form-page"><div id="clerkSignInMount"></div></div>
     </section>
-    <section class="desk" aria-label="Media scrapbook">
+    <section class="desk" aria-label="Media scrapbook" hidden>
       <div class="collection book-spread">
         <section class="book-leaf left-leaf" aria-label="Left page">
-          <h1 id="sectionTitle" aria-live="polite">Everything</h1>
-          <p id="storageStatus" role="status"></p>
-          <p id="empty" hidden>Nothing pasted here yet.</p>
+          <h1 id="sectionHeading" aria-live="polite">
+            <span id="sectionTitle">Everything</span>
+            <button id="renamePage" class="rename-page" type="button" title="Rename page" hidden></button>
+          </h1>
+          <form id="pageForm" class="page-title-form" hidden>
+            <input id="pageTitle" class="page-title-input" name="title" aria-label="Page title" required maxlength="80" placeholder="Name your page">
+            <button class="page-label-button" type="submit">Save</button>
+            <p id="pageError" class="page-title-error" role="alert" hidden>Couldn’t save this page. Try again.</p>
+          </form>
+          <p id="storageStatus" class="storage-status" role="status"></p>
+          <p id="recommendationStatus" class="recommendation-status" role="status" hidden></p>
+          <p id="recommendationTmdbCredits" class="lookup-credits" hidden>
+            <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img loading="lazy" width="72" alt="TMDB" src="https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg"></a>
+            This product uses the TMDB API but is not endorsed or certified by TMDB.
+          </p>
+          <p id="empty" class="empty-spread-note" hidden>Nothing pasted here yet.</p>
+          <section id="reviewOverview" class="review-paper" hidden aria-label="All-time media totals">
+            <button id="refreshScreenGenres" type="button" class="page-label-button" hidden>Refresh TMDB genres and keywords</button>
+            <p id="screenGenreRefreshStatus" role="status" hidden></p>
+            <div id="reviewTotals" aria-live="polite"></div>
+          </section>
           <div class="card-grid" id="cardGrid"></div>
           <div class="book-controls">
             <button type="button" id="previousPage" disabled>Previous page</button>
@@ -31,7 +63,7 @@
         </section>
         <section class="book-leaf right-leaf" aria-label="Right page">
           <div class="book-tools">
-            <button class="book-tool" type="button" id="addTop" aria-label="Add an entry" title="Add an entry">+</button>
+            <button class="book-tool add-entry" type="button" id="addTop" aria-label="Add an entry" title="Add an entry">+</button>
             <div id="clerkAccount"></div>
             <details class="book-index">
               <summary class="book-tool" aria-label="Index and search" title="Index and search">
@@ -41,18 +73,26 @@
                 <select id="bookSection" aria-label="Jump to category">
                   <option value="all">Everything</option>
                   <option value="current">Currently consuming</option>
+                  <option value="want-to-try">Want to Try</option>
+                  <option value="repeats">Re-reads &amp; re-watches</option>
                   <option value="book">Books</option>
                   <option value="movie">Movies</option>
                   <option value="tv">TV shows</option>
                   <option value="album">Albums</option>
                   <option value="single">Singles</option>
+                  <option value="for-you">For You · Books</option>
+                  <option value="for-you-movies">For You · Movies</option>
+                  <option value="for-you-tv">For You · TV shows</option>
+                  <option value="review">Media Summary</option>
                 </select>
+                <button id="newPage" type="button" class="page-label-button" hidden>New page</button>
                 <label class="search"><span>⌕</span><input id="search" type="search" placeholder="Search this section" aria-label="Search entries"></label>
                 <select id="sort" aria-label="Sort entries"><option value="oldest" selected>oldest added</option><option value="recent">newest added</option><option value="rating">highest rated</option><option value="title">A–Z</option></select>
               </div>
             </details>
           </div>
           <div class="card-grid" id="rightCardGrid"></div>
+          <section id="reviewGenres" class="review-paper" hidden aria-label="Genres by media type"></section>
           <div class="book-controls">
             <span id="rightPageNumber" class="folio">2</span>
             <button type="button" id="nextPage">Next page</button>
@@ -74,18 +114,23 @@
         <label><input type="radio" name="type" value="album"><span>album</span></label>
         <label><input type="radio" name="type" value="single"><span>single</span></label>
       </div>
-      <label>Title<input required name="title" placeholder="The story’s name"></label>
-      <label>Creator<input name="creator" placeholder="Author, director, or artist"></label>
-      <label>Cover image URL <input name="cover" type="url" pattern="https?://.+" placeholder="https://…"></label>
-      <label>Or paste a cover image
-        <input id="coverPaste" placeholder="Click here, then press ⌘V or Ctrl+V" readonly aria-describedby="coverFeedback">
-      </label>
-      <p id="coverFeedback" role="status" hidden></p>
-      <label>Format <input name="format" placeholder="Print, ebook, streaming, vinyl…"></label>
-      <div class="form-row"><label>Year<input name="year" type="number" min="1800" max="2100" placeholder="2026"></label><label>Status<select name="status"><option>Finished</option><option>In progress</option><option>Want to try</option></select></label></div>
-      <label>My little note<textarea name="note" rows="3" placeholder="What stayed with you?"></textarea></label>
-      <label>Rating
+      <div id="titleField">
+        <label>Title<input required name="title" maxlength="500" autocomplete="off" placeholder="Title (or ISBN for books)"></label>
+        <div id="lookupPanel" hidden>
+        <p id="lookupStatus" role="status"></p>
+        <ul id="lookupResults" role="listbox" aria-label="Matching titles"></ul>
+        <button id="lookupSourceToggle" class="page-label-button" type="button" hidden>Search Google Books</button>
+        <p id="tmdbCredits" class="lookup-credits" hidden>
+          <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img loading="lazy" width="72" alt="TMDB" src="https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg"></a>
+          This product uses the TMDB API but is not endorsed or certified by TMDB.
+        </p>
+        </div>
+      </div>
+      <div id="musicFields" hidden></div>
+      <label id="entryStatusField">Status <select name="status"><option>Finished</option><option>In progress</option><option>Want to try</option><option>Re-read</option><option>Re-watch</option></select></label>
+      <label id="ratingField">Rating (optional)
         <select name="rating">
+          <option value="" selected>Unrated</option>
           <option value="0.5">0.5 out of 5</option>
           <option value="1">1 out of 5</option>
           <option value="1.5">1.5 out of 5</option>
@@ -95,18 +140,56 @@
           <option value="3.5">3.5 out of 5</option>
           <option value="4">4 out of 5</option>
           <option value="4.5">4.5 out of 5</option>
-          <option value="5" selected>5 out of 5</option>
+          <option value="5">5 out of 5</option>
         </select>
       </label>
-      <button class="submit" value="default">paste it in</button>
+      <details id="entryMoreDetails" class="entry-more-details">
+        <summary>More details</summary>
+        <label id="entryCreatorField"><span id="entryCreatorLabel">Creator</span><input name="creator" placeholder="Author, director, or artist"></label>
+        <input type="hidden" name="isbn">
+        <p id="catalogGenrePreview" role="status" hidden></p>
+        <p id="tmdbKeywordPreview" role="status" hidden></p>
+        <label id="entryGenresField">Genres <input name="genres" placeholder="e.g. Mystery, Thriller (separate with commas)"></label>
+        <p id="autoGenreHint">Leave genres blank to use suggestions from a clear book match.</p>
+        <input type="hidden" name="cover">
+        <label>Format <input name="format" placeholder="Print, ebook, streaming, vinyl…"></label>
+        <label>Release year <input name="year" type="number" min="1800" max="2100" placeholder="Publication year"></label>
+        <label id="finishedField">Finished on <input name="finishedOn" type="date" max="9999-12-31"></label>
+        <label>My little note<textarea name="note" rows="3" placeholder="What stayed with you?"></textarea></label>
+      </details>
+      <button class="submit" value="default">Save entry</button>
+      <p id="entrySaveStatus" role="status" hidden></p>
       <p id="saveError" role="alert" hidden>Couldn’t save this entry. Check the details and try again.</p>
     </form>
   </dialog>
   <dialog id="detailsDialog" aria-labelledby="detailsTitle">
     <form method="dialog">
-      <button class="close" aria-label="Close details" autofocus>×</button>
+      <button class="close" aria-label="Close details" autofocus formnovalidate>×</button>
       <h2 id="detailsTitle"></h2>
+      <section id="detailsSynopsis" hidden>
+        <h3 id="synopsisHeading">Synopsis</h3>
+        <p id="synopsisText" role="status"></p>
+      </section>
       <dl id="detailsFields"></dl>
+      <p id="googleBookSource" class="lookup-credits" hidden>
+        <img src="https://books.google.com/googlebooks/images/poweredby.png" loading="lazy" alt="Powered by Google">
+        <a target="_blank" rel="noopener noreferrer">View on Google Books</a>
+      </p>
+      <a id="tmdbDetailsSource" class="lookup-credits" target="_blank" rel="noopener noreferrer" hidden>View on TMDB</a>
+      <section id="seasonTracker" aria-labelledby="seasonHeading" hidden>
+        <h3 id="seasonHeading">Seasons</h3>
+        <p id="seasonCount" role="status"></p>
+        <fieldset id="seasonControls">
+          <ul id="seasonList"></ul>
+          <button id="loadSeasons" class="page-label-button" type="button" hidden>Load seasons from TMDB</button>
+          <div class="add-season">
+            <label>Season number <input id="seasonNumber" type="number" min="0" max="1000" placeholder="e.g. 2"></label>
+            <button id="addSeason" class="page-label-button" type="button">Add season</button>
+          </div>
+        </fieldset>
+        <p id="seasonError" role="alert" hidden></p>
+      </section>
+      <button id="editEntry" class="page-label-button" type="button">Edit entry</button>
     </form>
   </dialog>
   <script src="app.js"></script>
