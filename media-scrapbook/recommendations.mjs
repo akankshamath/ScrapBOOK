@@ -1,6 +1,6 @@
 import { bookText } from './book-catalog.mjs';
 import { knownBookGenreKeys, sourceLabels, withCatalogGenres } from './book-genres.mjs';
-import { tmdbKeywordNames } from './lookup.mjs';
+import { searchITunes, tmdbKeywordNames } from './lookup.mjs';
 
 const broadGenres = new Set(['fiction', 'nonfiction', 'non fiction', 'general']);
 const subjectAliases = new Map([
@@ -216,4 +216,40 @@ export async function recommendScreen(entries, type, token) {
   }
   const candidates = await loadScreenPool(type, token);
   return { trainingCount: model.trainingCount, titles: rankRecommendations(candidates, entries, model, type) };
+}
+
+export async function recommendMusic(entries) {
+  const history = entries.filter(({ status }) => status === 'Finished');
+  const model = trainPreferences(history.map((entry) => ({ ...entry, type: 'music' })), 'music');
+  const counts = new Map();
+  const artists = new Map();
+  for (const entry of history) {
+    for (const [key, label] of genreFeatures(entry)) {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      model.labels.set(key, label);
+    }
+    if (entry.creator && (entry.rating == null || entry.rating >= 3.5)) {
+      artists.set(entry.creator, (artists.get(entry.creator) ?? 0) + (entry.rating ?? 3));
+    }
+  }
+  for (const [key, count] of counts) {
+    if ((model.coefficients.get(key) ?? 0) === 0) {
+      model.coefficients.set(key, Math.min(0.25, 0.08 * count));
+    }
+  }
+  const genres = [...model.coefficients].filter(([, score]) => score > 0.05)
+    .sort((a, b) => b[1] - a[1]).slice(0, 3).map(([key]) => model.labels.get(key));
+  if (!genres.length) return { trainingCount: model.trainingCount, titles: [] };
+  const terms = [...new Set([...genres, ...[...artists].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([artist]) => artist)])];
+  const results = await Promise.allSettled(terms.flatMap((term) =>
+    ['album', 'single'].map((type) => searchITunes(type, term))));
+  if (results.every(({ status }) => status === 'rejected')) throw new Error('iTunes unavailable');
+  const candidates = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+  const buckets = ['Album', 'EP', 'Single'].map((kind) => rankRecommendations(
+    candidates.filter(({ releaseKind }) => releaseKind === kind), entries, model, kind === 'Single' ? 'single' : 'album'));
+  const titles = [];
+  for (let index = 0; index < 10 && titles.length < 10; index++) {
+    for (const bucket of buckets) if (bucket[index] && titles.length < 10) titles.push(bucket[index]);
+  }
+  return { trainingCount: model.trainingCount, titles };
 }

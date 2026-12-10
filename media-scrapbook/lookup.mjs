@@ -277,39 +277,89 @@ async function bookSynopsis(params, title) {
   return results.find((result) => result.status === 'fulfilled' && result.value)?.value ?? '';
 }
 
-async function musicMatches(type, query, id) {
+export const releaseGroupId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+let nextMusicBrainzRequest = 0;
+
+async function musicBrainzAlbums(query, id) {
+  const url = new URL(`https://musicbrainz.org/ws/2/release-group${id ? '/' + id : ''}`);
+  url.searchParams.set('fmt', 'json');
+  if (id) url.searchParams.set('inc', 'artist-credits+genres');
+  else {
+    const [title, artist] = query.split(/\s+by\s+/i, 2).map(bookText);
+    const words = title.split(' ').filter(Boolean);
+    if (!words.length) return [];
+    const last = words.pop();
+    const prefix = last.length >= 2 ? ` OR releasegroup:(${[...words, `${last}*`].join(' AND ')})` : '';
+    url.searchParams.set('query', `(releasegroup:"${title}"${prefix}) AND (primarytype:album OR primarytype:ep)${artist ? ` AND artist:"${artist}"` : ''}`);
+    url.searchParams.set('limit', '12');
+  }
+  const data = await cached(url.href, async () => {
+    const now = Date.now();
+    const start = Math.max(now, nextMusicBrainzRequest);
+    nextMusicBrainzRequest = start + 1500;
+    if (start > now) await new Promise((resolve) => setTimeout(resolve, start - now));
+    return getJSON(url, { 'User-Agent': 'ScrapBOOK/1.0' });
+  });
+  return (id ? [data] : data['release-groups'] ?? []).filter((item) =>
+    releaseGroupId.test(item.id) && item.title && ['Album', 'EP'].includes(item['primary-type']))
+    .map((item) => {
+      const creator = (item['artist-credit'] ?? []).map((credit) => credit.name + (credit.joinphrase ?? '')).join('');
+      const date = item['first-release-date'];
+      return {
+        provider: 'musicbrainz', id: item.id, title: item.title, creator, releaseKind: item['primary-type'],
+        year: Number(date?.slice(0, 4)) || undefined,
+        cover: `https://coverartarchive.org/release-group/${item.id}/front-500`,
+        genres: (item.genres ?? []).filter(({ count }) => count > 0).map(({ name }) => name),
+      };
+    });
+}
+
+export async function searchITunes(type, query, id) {
   const url = new URL(`https://itunes.apple.com/${id ? 'lookup' : 'search'}`);
   const album = type === 'album';
   url.search = new URLSearchParams(id ? { id } : {
     term: query, media: 'music', entity: album ? 'album' : 'song', limit: album ? '100' : '20',
   });
   const { results } = await cached(url.href, () => getJSON(url));
-  const matches = results.filter((item) => album ? item.wrapperType === 'collection' : item.kind === 'song')
+  return results.filter((item) => album
+    ? item.wrapperType === 'collection' && !/\s[-–—]\s+single$/i.test(item.collectionName ?? '') &&
+      item.collectionType?.toLowerCase() !== 'single'
+    : item.kind === 'song')
     .map((item) => ({
       provider: 'itunes',
+      type,
+      releaseKind: album ? (/\s[-–—]\s+ep$/i.test(item.collectionName ?? '') ? 'EP' : 'Album') : 'Single',
       id: String(album ? item.collectionId : item.trackId),
       title: album ? item.collectionName : item.trackName,
       creator: item.artistName,
       year: Number(item.releaseDate?.slice(0, 4)) || undefined,
       cover: item.artworkUrl100 ?? '',
       genres: item.primaryGenreName ? [item.primaryGenreName] : [],
-      synopsis: [
-        album ? 'Album' : 'Track',
-        item.artistName && `by ${item.artistName}`,
-        !album && item.collectionName && `from ${item.collectionName}`,
-        item.releaseDate && `· Released ${item.releaseDate.slice(0, 10)}`,
-        album && item.trackCount && `· ${item.trackCount} tracks`,
-        item.primaryGenreName && `· ${item.primaryGenreName}`,
-      ].filter(Boolean).join(' '),
     })).filter(({ id, title }) => /^\d{1,12}$/.test(id) && title);
+}
+
+async function musicMatches(type, query, id) {
+  if (id && releaseGroupId.test(id)) return musicBrainzAlbums(query, id);
+  const album = type === 'album';
+  const [appleResult, musicBrainzResult] = await Promise.allSettled([
+    searchITunes(type, query, id),
+    album && !id ? musicBrainzAlbums(query) : [],
+  ]);
+  if (appleResult.status === 'rejected' && (!album || id || musicBrainzResult.status === 'rejected')) {
+    throw appleResult.reason;
+  }
+  const matches = appleResult.status === 'fulfilled' ? appleResult.value : [];
   if (!album || id) return matches;
-  const term = bookText(query);
+  const [titleQuery, artistQuery] = query.split(/\s+by\s+/i, 2).map(bookText);
+  const term = titleQuery;
   const words = term.split(' ').filter(Boolean);
   const rank = ({ title, creator }) => {
-    const name = bookText(title);
+    const name = bookText(title.replace(/\s[-–—]\s+ep$/i, ''));
     const artist = bookText(creator ?? '');
-    if (name === term || `${name} ${artist}` === term || `${artist} ${name}` === term) return 3;
-    if (name.startsWith(term) || artist === term) return 2;
+    if (artistQuery && !artist.startsWith(artistQuery)) return 0;
+    if (name === term || `${name} ${artist}` === term || `${artist} ${name}` === term) return 4;
+    if (name.startsWith(term)) return 3;
+    if (artist === term) return 2;
     return words.length && words.every((word) => `${name} ${artist}`.includes(word)) ? 1 : 0;
   };
   matches.sort((a, b) => rank(b) - rank(a));
@@ -318,7 +368,13 @@ async function musicMatches(type, query, id) {
     const key = `${bookText(match.title)}|${bookText(match.creator ?? '')}|${match.year ?? ''}`;
     if (!unique.has(key)) unique.set(key, match);
   }
-  return [...unique.values()];
+  const apple = [...unique.values()];
+  const extra = musicBrainzResult.status === 'fulfilled' ? musicBrainzResult.value : [];
+  const appleKeys = new Set(apple.map(({ title, creator }) => `${bookText(title)}|${bookText(creator ?? '')}`));
+  const ranked = [...extra.filter(({ title, creator }) => !appleKeys.has(`${bookText(title)}|${bookText(creator ?? '')}`)), ...apple]
+    .sort((a, b) => rank(b) - rank(a) || (rank(a) >= 3 ? (b.year ?? 0) - (a.year ?? 0) : 0));
+  const relevant = ranked.filter((match) => rank(match) > 0);
+  return (relevant.length ? relevant : ranked).slice(0, 15);
 }
 
 export async function lookupMedia(request, params, respond, searchPrivate) {
@@ -334,7 +390,8 @@ export async function lookupMedia(request, params, respond, searchPrivate) {
   }
   const synopsisView = params.get('view') === 'synopsis';
   const music = ['album', 'single'].includes(type);
-  if (id !== null && ((!music && !['movie', 'tv'].includes(type)) || !/^\d{1,12}$/.test(id))) {
+  if (id !== null && ((!music && !['movie', 'tv'].includes(type)) ||
+      (!/^\d{1,12}$/.test(id) && !(type === 'album' && releaseGroupId.test(id))))) {
     return respond(400, { error: 'Invalid catalog ID.' });
   }
   if (id === null && ((!music && !['book', 'movie', 'tv'].includes(type)) || !query ||
@@ -354,14 +411,7 @@ export async function lookupMedia(request, params, respond, searchPrivate) {
   }
   try {
     if (music) {
-      const creator = bookText(params.get('creator') ?? '');
-      if (synopsisView && !id && !creator) return respond(200, { synopsis: '' });
-      const matches = await musicMatches(type, query, id);
-      if (!synopsisView) return respond(200, { matches });
-      const exact = matches.filter((match) => id ? match.id === id :
-        bookText(match.title) === bookText(query) && bookText(match.creator ?? '') === creator &&
-        (!params.get('year') || String(match.year) === params.get('year')));
-      return respond(200, { synopsis: exact.length === 1 ? exact[0].synopsis : '' });
+      return respond(200, { matches: await musicMatches(type, query, id) });
     }
     if (synopsisView) {
       const synopsis = type === 'book' ? await bookSynopsis(params, query) : synopsisText(

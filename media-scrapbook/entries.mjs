@@ -1,8 +1,8 @@
 import { neon } from '@neondatabase/serverless';
-import { lookupMedia, screenGenresForEntry } from './lookup.mjs';
+import { lookupMedia, releaseGroupId, screenGenresForEntry } from './lookup.mjs';
 import { isbn13, saveBookEntry, searchBookCatalog } from './book-catalog.mjs';
 import { sourceLabels, withCatalogGenres } from './book-genres.mjs';
-import { recommendBooks, recommendScreen } from './recommendations.mjs';
+import { recommendBooks, recommendMusic, recommendScreen } from './recommendations.mjs';
 
 const types = new Set(['book', 'movie', 'tv', 'album', 'single']);
 const statuses = new Set(['Finished', 'In progress', 'Want to try']);
@@ -35,6 +35,8 @@ function parseEntry(entry) {
   }
   const result = { id: String(entry.id), type: entry.type, status: entry.status,
     date: entry.date, rating: entry.rating ?? null, year: '', cover: entry.cover || '' };
+  if (entry.type === 'album' && ['Album', 'EP'].includes(entry.releaseKind)) result.releaseKind = entry.releaseKind;
+  if (entry.type === 'single') result.releaseKind = 'Single';
   if (entry.type === 'book' && entry.isbn) {
     result.isbn = isbn13(entry.isbn);
     if (!result.isbn) return null;
@@ -84,9 +86,10 @@ function parseEntry(entry) {
     const googleBooks = entry.type === 'book' && provider === 'googlebooks' && /^[\w-]{1,80}$/.test(id ?? '');
     const tmdb = ['movie', 'tv'].includes(entry.type) && provider === 'tmdb' && /^\d{1,12}$/.test(id);
     const itunes = ['album', 'single'].includes(entry.type) && provider === 'itunes' && /^\d{1,12}$/.test(id);
-    if (!openLibrary && !googleBooks && !tmdb && !itunes) return null;
+    const musicbrainz = entry.type === 'album' && provider === 'musicbrainz' && releaseGroupId.test(id);
+    if (!openLibrary && !googleBooks && !tmdb && !itunes && !musicbrainz) return null;
     result.catalog = { provider, id: String(id) };
-    if ((tmdb || itunes) && Array.isArray(entry.catalogGenres)) {
+    if ((tmdb || itunes || musicbrainz) && Array.isArray(entry.catalogGenres)) {
       result.catalogGenres = [...new Set(entry.catalogGenres
         .filter((genre) => typeof genre === 'string' && genre.trim() && genre.length <= 60)
         .map((genre) => genre.trim()))].slice(0, 40);
@@ -198,21 +201,24 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
 
       if (recommendations) {
         const type = query.get('type') ?? 'book';
-        if (!['book', 'movie', 'tv'].includes(type)) {
-          return respond(400, { error: 'Choose books, movies, or TV shows.' });
+        if (!['book', 'movie', 'tv', 'music'].includes(type)) {
+          return respond(400, { error: 'Choose books, movies, TV shows, or music.' });
         }
         const token = process.env.TMDB_READ_TOKEN;
-        if (type !== 'book' && !token) {
+        if (['movie', 'tv'].includes(type) && !token) {
           return respond(503, { error: 'Movie and TV recommendations need a configured TMDB read token.' });
         }
         const rows = await sql`SELECT entry - 'note' - 'cover' AS entry FROM scrapbook_entries
-          WHERE entry->>'type' = ${type} ORDER BY logged_at DESC`;
+          WHERE entry->>'type' = ANY(${type === 'music' ? ['album', 'single'] : [type]}::text[])
+          ORDER BY logged_at DESC`;
         try {
           const history = rows.map(({ entry }) => entry);
-          const result = type === 'book' ? await recommendBooks(history) : await recommendScreen(history, type, token);
+          const result = type === 'book' ? await recommendBooks(history) :
+            type === 'music' ? await recommendMusic(history) : await recommendScreen(history, type, token);
           return respond(200, result);
         } catch {
-          return respond(502, { error: `${type === 'book' ? 'Open Library' : 'TMDB'} is unavailable. Try again in a moment.` });
+          const catalog = type === 'book' ? 'Open Library' : type === 'music' ? 'iTunes' : 'TMDB';
+          return respond(502, { error: `${catalog} is unavailable. Try again in a moment.` });
         }
       }
 

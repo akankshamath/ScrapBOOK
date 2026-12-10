@@ -78,11 +78,12 @@
                   <option value="book">Books</option>
                   <option value="movie">Movies</option>
                   <option value="tv">TV shows</option>
-                  <option value="album">Albums</option>
+                  <option value="album">Albums &amp; EPs</option>
                   <option value="single">Singles</option>
                   <option value="for-you">For You · Books</option>
                   <option value="for-you-movies">For You · Movies</option>
                   <option value="for-you-tv">For You · TV shows</option>
+                  <option value="for-you-music">For You · Music</option>
                   <option value="review">Media Summary</option>
                 </select>
                 <button id="newPage" type="button" class="page-label-button" hidden>New page</button>
@@ -111,7 +112,7 @@
         <label><input type="radio" name="type" value="book" checked><span>book</span></label>
         <label><input type="radio" name="type" value="movie"><span>movie</span></label>
         <label><input type="radio" name="type" value="tv"><span>tv show</span></label>
-        <label><input type="radio" name="type" value="album"><span>album</span></label>
+        <label><input type="radio" name="type" value="album"><span>album / EP</span></label>
         <label><input type="radio" name="type" value="single"><span>single</span></label>
       </div>
       <div id="titleField">
@@ -167,7 +168,7 @@
       <button class="close" aria-label="Close details" autofocus formnovalidate>×</button>
       <h2 id="detailsTitle"></h2>
       <section id="detailsSynopsis" hidden>
-        <h3 id="synopsisHeading">Synopsis</h3>
+        <h3>Synopsis</h3>
         <p id="synopsisText" role="status"></p>
       </section>
       <dl id="detailsFields"></dl>

@@ -3,7 +3,7 @@ const types = {
   book: ['Books', 'Book', '▤'],
   movie: ['Movies', 'Movie', '◉'],
   tv: ['TV shows', 'TV show', 'TV'],
-  album: ['Albums', 'Album', '♫'],
+  album: ['Albums & EPs', 'Album / EP', '♫'],
   single: ['Singles', 'Single', '♪'],
 };
 const repeatStatus = new Map([['book', 'Re-read'], ['movie', 'Re-watch'], ['tv', 'Re-watch']]);
@@ -36,6 +36,7 @@ let detailedEntry;
 let catalog;
 let genreEvidence;
 let catalogGenres = [];
+let releaseKind;
 let tmdbKeywords;
 const autofilledGenreKeys = new Set();
 let pendingBookGenres;
@@ -79,7 +80,7 @@ const coverObserver = new IntersectionObserver((entries) => {
 }, { rootMargin: '120px' });
 const recommendationStatus = $('#recommendationStatus');
 const recommendationSections = new Map([
-  ['for-you', 'book'], ['for-you-movies', 'movie'], ['for-you-tv', 'tv'],
+  ['for-you', 'book'], ['for-you-movies', 'movie'], ['for-you-tv', 'tv'], ['for-you-music', 'music'],
 ]);
 const recommendationResults = new Map();
 const recommendationPending = new Set();
@@ -118,9 +119,7 @@ async function persistEntry(entry, original) {
   const updated = original ? items.map((item) => item.id === original.id ? saved : item) : [...items, saved];
   if (storageMode === 'neon') items = updated;
   else saveLocally(updated);
-  if (['book', 'movie', 'tv'].includes(entry.type) || ['book', 'movie', 'tv'].includes(original?.type)) {
-    invalidateRecommendations();
-  }
+  invalidateRecommendations();
   return saved;
 }
 
@@ -276,8 +275,14 @@ function ratingStars(rating) {
     '☆'.repeat(5 - Math.ceil(rating));
 }
 
+function entryTypeLabel(entry) {
+  if (entry.type !== 'album') return types[entry.type][1];
+  return entry.releaseKind ?? (/\s[-–—]\s+ep$/i.test(entry.title) ? 'EP' : 'Album');
+}
+
 function card(entry) {
-  const [, label, icon] = types[entry.type];
+  const [, , icon] = types[entry.type];
+  const label = entryTypeLabel(entry);
   const url = tileCoverURL(entry.cover);
   const music = ['album', 'single'].includes(entry.type);
   const quickStatus = active === 'current' && entry.status === 'In progress' ? 'Finished' :
@@ -398,25 +403,28 @@ async function loadRecommendations(type) {
 function recommendationCard(item, index) {
   const cover = tileCoverURL(item.cover);
   const icon = types[item.type]?.[2] ?? '▤';
+  const action = item.releaseKind ? 'Log this' : 'Want to try';
+  const caption = item.releaseKind ? [item.creator, item.releaseKind].filter(Boolean).join(' · ') :
+    item.creator || item.year || '';
   return `<article class="media-card recommendation-card">
-    <button type="button" class="cover recommendation-pick" data-recommendation="${index}"
-      aria-label="Add ${escapeHTML(item.title)} to Want to try" style="--card:#687e75">
+    <button type="button" class="cover recommendation-pick ${item.releaseKind ? 'music' : ''}" data-recommendation="${index}"
+      aria-label="${action} · ${escapeHTML(item.title)}" style="--card:#687e75">
       <span class="cover-icon" aria-hidden="true">${icon}</span>
       ${cover ? `<img src="${escapeHTML(cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
     </button>
     <div class="card-body">
       <h3 title="${escapeHTML(item.title)}">${escapeHTML(item.title)}</h3>
-      <p class="media-format">${escapeHTML(item.creator || item.year || '')}</p>
+      <p class="media-format">${escapeHTML(caption)}</p>
       <p class="recommendation-reason" title="Because you like ${escapeHTML(item.reason)}">${escapeHTML(item.reason)}</p>
-      <button type="button" class="page-label-button recommendation-pick" data-recommendation="${index}">Want to try</button>
+      <button type="button" class="page-label-button recommendation-pick" data-recommendation="${index}">${action}</button>
     </div>
   </article>`;
 }
 
 function renderRecommendations(type) {
-  const [plural, singular] = types[type];
+  const [plural, singular] = type === 'music' ? ['Music', 'release'] : types[type];
   const recommendationResult = recommendationResults.get(type);
-  $('#recommendationTmdbCredits').hidden = type === 'book' || !recommendationResult?.titles.length;
+  $('#recommendationTmdbCredits').hidden = !['movie', 'tv'].includes(type) || !recommendationResult?.titles.length;
   if (storageMode === 'browser') {
     recommendationStatus.textContent = 'Connect Neon to get recommendations.';
     return;
@@ -443,7 +451,9 @@ function renderRecommendations(type) {
     recommendationStatus.replaceChildren(`${error} `, retry);
     return;
   }
-  recommendationStatus.textContent = titles.length ? `Based on the ${plural.toLowerCase()} you’ve finished and rated.` :
+  recommendationStatus.textContent = type === 'music'
+    ? (titles.length ? 'Based on your ratings and the genres you log.' : 'Log music with genres or rate a release to get picks.')
+    : titles.length ? `Based on the ${plural.toLowerCase()} you’ve finished and rated.` :
     trainingCount ? `No matches yet. Rate more finished ${plural.toLowerCase()} with a genre to refine your picks.` :
       `Rate a finished ${singular.toLowerCase()} with genre tags to get your first recommendations.`;
   const cards = titles.map(recommendationCard);
@@ -498,11 +508,12 @@ refreshScreenGenres.addEventListener('click', async () => {
 });
 
 function renderSummary() {
+  const logged = items.filter((entry) => entry.status !== 'Want to try');
   refreshScreenGenres.hidden = storageMode !== 'neon' ||
     !items.some(({ type }) => type === 'movie' || type === 'tv');
-  const finished = items.filter((entry) => completedStatuses.has(entry.status));
-  const inProgress = items.filter((entry) => entry.status === 'In progress').length;
-  const tagged = items.filter((entry) => allGenres(entry).length).length;
+  const finished = logged.filter((entry) => completedStatuses.has(entry.status));
+  const inProgress = logged.filter((entry) => entry.status === 'In progress').length;
+  const tagged = logged.filter((entry) => allGenres(entry).length).length;
   const today = new Date();
   const months = Array.from({ length: 12 }, (_, index) => {
     const month = new Date(today.getFullYear(), today.getMonth() - 11 + index, 1);
@@ -514,8 +525,8 @@ function renderSummary() {
   });
   const max = Math.max(1, ...months.map(({ count }) => count));
   const typeTotals = Object.entries(types).map(([type, [label]]) =>
-    `<li>${label} <strong>${items.filter((entry) => entry.type === type).length}</strong></li>`).join('');
-  $('#reviewTotals').innerHTML = `<p><strong>${items.length}</strong> logged · <strong>${finished.length}</strong> finished · <strong>${inProgress}</strong> in progress</p>
+    `<li>${label} <strong>${logged.filter((entry) => entry.type === type).length}</strong></li>`).join('');
+  $('#reviewTotals').innerHTML = `<p><strong>${logged.length}</strong> logged · <strong>${finished.length}</strong> finished · <strong>${inProgress}</strong> in progress</p>
     <h2>By media type</h2><ul>${typeTotals}</ul>
     <h2>Finished in the last 12 months</h2>
     <p>Includes entries with a finish date.</p>
@@ -524,7 +535,7 @@ function renderSummary() {
 
   const groups = Object.entries(types).map(([type, [label]]) => {
     const genres = new Map();
-    for (const entry of items.filter((item) => item.type === type)) {
+    for (const entry of logged.filter((item) => item.type === type)) {
       for (const genre of allGenres(entry)) {
         const key = matchText(genre);
         const group = genres.get(key) ?? { genre, count: 0, score: 0, rated: 0 };
@@ -543,7 +554,7 @@ function renderSummary() {
     return `<h3>${label}</h3><ul>${rows.slice(0, 5).join('')}</ul>${rows.length > 5 ?
       `<details><summary>Show ${rows.length - 5} more genres</summary><ul>${rows.slice(5).join('')}</ul></details>` : ''}`;
   }).join('');
-  $('#reviewGenres').innerHTML = `<h2>Top genres</h2><p>${tagged} of ${items.length} entries tagged</p>${groups || '<p>No genres tagged yet.</p>'}`;
+  $('#reviewGenres').innerHTML = `<h2>Top genres</h2><p>${tagged} of ${logged.length} entries tagged</p>${groups || '<p>No genres tagged yet.</p>'}`;
 }
 
 function measureLeftPageCapacity() {
@@ -564,9 +575,9 @@ function render() {
   const term = search.value.trim().toLowerCase();
   const sort = $('#sort').value;
   const shown = items.filter((entry) =>
-    (active === 'all' || entry.type === active || entry.pageId === active ||
+    (entry.status === 'Want to try' ? active === 'want-to-try' :
+      active === 'all' || entry.type === active || entry.pageId === active ||
       (active === 'current' && entry.status === 'In progress') ||
-      (active === 'want-to-try' && entry.status === 'Want to try') ||
       (active === 'repeats' && repeatStatuses.has(entry.status))) &&
     [entry.title, entry.creator, entry.note, entry.format, ...allGenres(entry)]
       .join(' ').toLowerCase().includes(term)
@@ -851,6 +862,7 @@ function openEntryForm(entry) {
   editingEntry = entry;
   selectedSeasons = entry?.seasons ?? [];
   catalog = entry?.catalog;
+  releaseKind = entry?.releaseKind;
   genreEvidence = entry?.genreEvidence;
   catalogGenres = entry?.catalogGenres ?? [];
   tmdbKeywords = entry?.tmdbKeywords;
@@ -894,6 +906,7 @@ form.addEventListener('change', (event) => {
     clearEntryCover();
     clearAutofilledGenres();
     catalog = undefined;
+    releaseKind = undefined;
     genreEvidence = undefined;
     catalogGenres = [];
     tmdbKeywords = undefined;
@@ -908,6 +921,7 @@ titleInput.addEventListener('input', (event) => {
   clearEntryCover();
   clearAutofilledGenres();
   catalog = undefined;
+  releaseKind = undefined;
   genreEvidence = undefined;
   catalogGenres = [];
   tmdbKeywords = undefined;
@@ -937,7 +951,7 @@ async function catalogMatches(type, q, options = {}) {
   if (!response.ok) throw new Error(result.error || 'Catalog lookup is unavailable.');
   const { matches } = result;
   const providers = type === 'book' ? ['openlibrary', 'googlebooks', 'private'] :
-    ['album', 'single'].includes(type) ? ['itunes'] : ['tmdb'];
+    type === 'album' ? ['itunes', 'musicbrainz'] : type === 'single' ? ['itunes'] : ['tmdb'];
   if (!Array.isArray(matches) || matches.some((match) => !providers.includes(match?.provider) ||
       typeof match.title !== 'string' || !Array.isArray(match.genres))) {
     throw new Error('The catalog returned an unexpected response. Try again after redeploying.');
@@ -982,16 +996,17 @@ function savedScreenMatches(type, query) {
   const words = matchText(query).split(' ').filter(Boolean);
   if (!words.length) return [];
   const matching = items.filter((entry) => entry.type === type &&
+    (type !== 'album' || !/\s[-–—]\s+single$/i.test(entry.title)) &&
     words.every((word) => matchText(`${entry.title} ${entry.creator ?? ''}`).includes(word)))
     .sort((a, b) => b.date - a.date);
   const seen = new Set();
   const results = [];
-  for (const { id, title, creator, year, cover, genres, catalog, catalogGenres, seasons } of matching) {
+  for (const { id, title, creator, year, cover, genres, catalog, catalogGenres, seasons, releaseKind } of matching) {
     const key = catalog?.id || `${matchText(title)}|${matchText(creator ?? '')}|${year || ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
     results.push({
-      id, title, creator, year, cover, genres: genres ?? [], catalog, catalogGenres, provider: 'journal',
+      id, title, creator, year, cover, genres: genres ?? [], catalog, catalogGenres, releaseKind, provider: 'journal',
       seasons: seasons?.map(({ number, title, episodes }) => ({ number, title, episodes })),
     });
     if (results.length === 4) break;
@@ -1011,6 +1026,7 @@ function mergeScreenMatches(saved, external) {
     used.add(match.id);
     return {
       ...entry,
+      releaseKind: match.releaseKind ?? entry.releaseKind,
       year: entry.year || match.year,
       cover: entry.cover || match.cover,
       catalogGenres: allGenres({ catalogGenres: entry.catalogGenres, genres: match.genres }),
@@ -1158,6 +1174,7 @@ function mergeSeasons(existing = [], incoming = []) {
 function enrichSelectedScreen(type, id) {
   const task = getScreenDetails(type, id).then((details) => {
     if (pendingScreenDetails !== task || !details) return;
+    releaseKind = details.releaseKind ?? releaseKind;
     if (!form.elements.creator.value && details.creator) form.elements.creator.value = details.creator;
     if (!form.elements.year.value && validPublicationYear(details.year)) form.elements.year.value = details.year;
     if (!form.elements.cover.value && !pastedCover && !(editingEntry?.hasPastedCover &&
@@ -1187,6 +1204,7 @@ function selectSuggestion(match) {
   pendingBookGenres = undefined;
   clearAutofilledGenres();
   catalog = nextCatalog;
+  releaseKind = match.releaseKind;
   if (form.elements.type.value === 'tv') {
     const sameShow = editingEntry?.catalog?.id
       ? editingEntry.catalog.id === catalog?.id
@@ -1197,7 +1215,7 @@ function selectSuggestion(match) {
   genreEvidence = match.genreEvidence;
   catalogGenres = match.catalogGenres ?? [];
   tmdbKeywords = match.tmdbKeywords;
-  if (['tmdb', 'itunes'].includes(match.provider)) catalogGenres = match.genres;
+  if (['tmdb', 'itunes', 'musicbrainz'].includes(match.provider)) catalogGenres = match.genres;
   bookLookupMessage = '';
   titleInput.value = match.title;
   titleInput.setCustomValidity('');
@@ -1218,13 +1236,13 @@ function selectSuggestion(match) {
     }
   }
   const tags = [...splitGenreField(form.elements.genres.value),
-    ...(['tmdb', 'itunes'].includes(match.provider) ? [] : match.genres)];
+    ...(['tmdb', 'itunes', 'musicbrainz'].includes(match.provider) ? [] : match.genres)];
   form.elements.genres.value = [...new Map(tags.map((tag) => [tag.toLowerCase(), tag])).values()].slice(0, 15).join(', ');
   fillCatalogGenreField();
   form.elements.genres.setCustomValidity('');
   clearLookup();
   if (form.elements.type.value === 'book') enrichSelectedBook(match);
-  else if (catalog?.provider === 'tmdb') enrichSelectedScreen(form.elements.type.value, catalog.id);
+  else if (['tmdb', 'musicbrainz'].includes(catalog?.provider)) enrichSelectedScreen(form.elements.type.value, catalog.id);
   syncEntryFields();
   titleInput.focus();
 }
@@ -1305,7 +1323,8 @@ function renderSuggestions(type, query, provider, saved, external, pending, erro
   let group = lookupResults;
   if (!mainBookSearch && suggestions.length) {
     const source = provider === 'googlebooks' ? 'Google Books search results' :
-      ['album', 'single'].includes(type) ? (saved.length ? 'Your journal and iTunes' : 'iTunes') :
+      type === 'album' && external.some(({ provider }) => provider === 'musicbrainz') ? 'MusicBrainz and iTunes' :
+        ['album', 'single'].includes(type) ? (saved.length ? 'Your journal and iTunes' : 'iTunes') :
         saved.length ? 'Your journal and TMDB' : 'TMDB';
     const section = document.createElement('li');
     section.className = 'lookup-group';
@@ -1434,14 +1453,14 @@ async function loadSynopsis(entry) {
   const request = ++synopsisRequest;
   const section = $('#detailsSynopsis');
   const message = $('#synopsisText');
-  section.hidden = !types[entry.type];
+  section.hidden = !['book', 'movie', 'tv'].includes(entry.type);
   if (section.hidden) return;
   message.textContent = 'Loading synopsis…';
   const params = new URLSearchParams({ type: entry.type, view: 'synopsis', q: entry.title });
   const { catalog, genreEvidence } = entry;
   const values = {
     creator: entry.creator, year: entry.year, isbn: entry.isbn,
-    id: ['tmdb', 'itunes'].includes(catalog?.provider) ? catalog.id : undefined,
+    id: catalog?.provider === 'tmdb' ? catalog.id : undefined,
     work: genreEvidence?.openlibrary?.id ?? (catalog?.provider === 'openlibrary' ? catalog.id : undefined),
     volume: genreEvidence?.googlebooks?.id ?? (catalog?.provider === 'googlebooks' ? catalog.id : undefined),
   };
@@ -1458,7 +1477,6 @@ async function loadSynopsis(entry) {
 
 function showDetails(entry) {
   detailedEntry = entry;
-  $('#synopsisHeading').textContent = ['album', 'single'].includes(entry.type) ? 'Release summary' : 'Synopsis';
   const source = $('#googleBookSource');
   const googleId = entry.genreEvidence?.googlebooks?.id ??
     (entry.catalog?.provider === 'googlebooks' ? entry.catalog.id : undefined);
@@ -1475,7 +1493,7 @@ function showDetails(entry) {
   $('#detailsTitle').textContent = entry.title;
   const logged = new Date(entry.date);
   const fields = [
-    ['Type', types[entry.type][1]],
+    ['Type', entryTypeLabel(entry)],
     ['Rating', hasRating(entry) ? `${entry.rating} out of 5` : ''],
     [{ book: 'Author', movie: 'Director', tv: 'Creator', album: 'Artist', single: 'Artist' }[entry.type], entry.creator],
     ['Release year', entry.year],
@@ -1624,8 +1642,8 @@ collection.addEventListener('click', (event) => {
     const item = recommendationResults.get(type)?.titles[Number(pick.dataset.recommendation)];
     if (!item || savingEntry) return;
     openEntryForm();
-    form.elements.type.value = type;
-    form.elements.status.value = 'Want to try';
+    form.elements.type.value = type === 'music' ? item.type : type;
+    form.elements.status.value = type === 'music' ? 'Finished' : 'Want to try';
     selectSuggestion(item);
     return;
   }
@@ -1705,6 +1723,7 @@ form.addEventListener('submit', async (event) => {
     genres: [...new Map(genres.map((genre) => [genre.toLowerCase(), genre])).values()],
     finishedOn: data.get('finishedOn') || undefined,
     catalog,
+    releaseKind,
     seasons: data.get('type') === 'tv' ? selectedSeasons : undefined,
     genreEvidence,
     catalogGenres,
@@ -1739,6 +1758,7 @@ form.addEventListener('submit', async (event) => {
       entry.cover ||= coverURL(form.elements.cover.value);
       entry.catalogGenres = catalogGenres;
       entry.tmdbKeywords = tmdbKeywords;
+      entry.releaseKind = releaseKind;
       if (entry.type === 'tv') entry.seasons = selectedSeasons;
       saveStatus.textContent = 'Saving entry…';
     }
@@ -1771,6 +1791,7 @@ form.addEventListener('submit', async (event) => {
   if (active === 'want-to-try' && entry.status !== 'Want to try') active = entry.type;
   if (active === 'repeats' && !repeatStatuses.has(entry.status)) active = entry.type;
   if (types[active]) active = entry.type;
+  if (entry.status === 'Want to try') active = 'want-to-try';
   dialog.close();
   render();
 });
