@@ -44,7 +44,47 @@
             <p id="pageError" class="page-title-error" role="alert" hidden>Couldn’t save this page. Try again.</p>
           </form>
           <p id="storageStatus" class="storage-status" role="status"></p>
+          <canvas class="front-page-canvas" data-leaf="left" width="900" height="1000" aria-label="Draw on the left page" hidden></canvas>
+          <div class="front-page-stickers" data-leaf="left" hidden></div>
+          <div id="frontPageToolbar" class="front-page-toolbar" hidden>
+            <button id="editFrontPage" class="book-tool" type="button" title="Edit front page" aria-label="Edit front page">✎</button>
+            <div id="frontPageActions" class="front-page-drawing-tools" hidden>
+              <button id="editFrontText" type="button" class="page-label-button" aria-controls="frontPageForm" aria-expanded="false">Text</button>
+              <label>Ink <input id="frontPageInk" type="color" value="#693b49"></label>
+              <button id="frontPageEraser" type="button" class="page-label-button" aria-pressed="false">Eraser</button>
+              <label><span id="frontPageSizeLabel">Pen size</span>
+                <input id="frontPageSize" type="range" min="1" max="24" value="4">
+                <output id="frontPageSizeValue" for="frontPageSize">4</output>
+              </label>
+              <button id="undoFrontPageStroke" type="button" class="page-label-button" disabled>Undo</button>
+              <button id="saveFrontPage" class="page-label-button" type="submit" form="frontPageForm">Save</button>
+              <small class="front-page-paste-hint">Paste a copied image here</small>
+            </div>
+            <p id="frontPageStatus" class="front-page-status" role="status"></p>
+          </div>
+          <div id="frontPageReading" class="front-page-reading" hidden>
+            <h1 id="frontPageDisplayTitle">My media scrapbook</h1>
+            <p id="frontPageDisplayOwner"></p>
+            <p id="frontPageDisplayNote" class="front-page-written-note"></p>
+          </div>
+          <form id="frontPageForm" class="front-page-form" hidden>
+            <fieldset>
+              <label class="front-page-title-label">Scrapbook title
+                <input name="title" maxlength="80" placeholder="My media scrapbook">
+              </label>
+              <label class="front-page-owner">This book belongs to
+                <input name="owner" maxlength="80" placeholder="Your name">
+              </label>
+              <label class="front-page-note">A note for this scrapbook
+                <textarea name="note" rows="3" maxlength="1000"></textarea>
+              </label>
+            </fieldset>
+          </form>
           <p id="recommendationStatus" class="recommendation-status" role="status" hidden></p>
+          <div id="recommendationUndo" class="recommendation-undo" hidden>
+            <span id="recommendationUndoMessage" role="status"></span>
+            <button id="undoRecommendationDismissal" class="page-label-button" type="button">Undo</button>
+          </div>
           <p id="recommendationTmdbCredits" class="lookup-credits" hidden>
             <a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img loading="lazy" width="72" alt="TMDB" src="https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg"></a>
             This product uses the TMDB API but is not endorsed or certified by TMDB.
@@ -71,6 +111,7 @@
               </summary>
               <div class="tools">
                 <select id="bookSection" aria-label="Jump to category">
+                  <option value="front">Front page</option>
                   <option value="all">Everything</option>
                   <option value="current">Currently consuming</option>
                   <option value="want-to-try">Want to Try</option>
@@ -80,10 +121,10 @@
                   <option value="tv">TV shows</option>
                   <option value="album">Albums &amp; EPs</option>
                   <option value="single">Singles</option>
-                  <option value="for-you">For You · Books</option>
-                  <option value="for-you-movies">For You · Movies</option>
-                  <option value="for-you-tv">For You · TV shows</option>
-                  <option value="for-you-music">For You · Music</option>
+                  <option value="for-you">You might like · Books</option>
+                  <option value="for-you-movies">You might like · Movies</option>
+                  <option value="for-you-tv">You might like · TV shows</option>
+                  <option value="for-you-music">You might like · Music</option>
                   <option value="review">Media Summary</option>
                 </select>
                 <button id="newPage" type="button" class="page-label-button" hidden>New page</button>
@@ -92,6 +133,8 @@
               </div>
             </details>
           </div>
+          <canvas class="front-page-canvas" data-leaf="right" width="900" height="1000" aria-label="Draw on the right page" hidden></canvas>
+          <div class="front-page-stickers" data-leaf="right" hidden></div>
           <div class="card-grid" id="rightCardGrid"></div>
           <section id="reviewGenres" class="review-paper" hidden aria-label="Genres by media type"></section>
           <div class="book-controls">
@@ -191,6 +234,17 @@
         <p id="seasonError" role="alert" hidden></p>
       </section>
       <button id="editEntry" class="page-label-button" type="button">Edit entry</button>
+    </form>
+  </dialog>
+  <dialog id="recommendationDialog" aria-labelledby="recommendationTitle">
+    <form method="dialog">
+      <button class="close" aria-label="Close preview" autofocus>×</button>
+      <h2 id="recommendationTitle"></h2>
+      <p id="recommendationByline"></p>
+      <p id="recommendationSynopsis" role="status"></p>
+      <button id="saveRecommendation" type="button" class="page-label-button">Want to try</button>
+      <button id="dismissRecommendation" type="button" class="page-label-button">Not interested</button>
+      <p id="recommendationSaveStatus" role="status"></p>
     </form>
   </dialog>
   <script src="app.js"></script>

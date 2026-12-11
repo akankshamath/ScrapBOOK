@@ -21,6 +21,8 @@ const pendingStatusChanges = new Set();
 const bookSection = $('#bookSection');
 const sections = Array.from(bookSection.options, ({ value, text }) => ({ value, text }));
 const pagesPath = '/api/entries?collection=pages';
+const frontPagePath = '/api/entries?collection=front-page';
+const frontPageKey = 'little-scrapbook-front-page';
 const pagesKey = 'little-scrapbook-pages';
 const pageForm = $('#pageForm');
 const pageTitle = $('#pageTitle');
@@ -54,7 +56,7 @@ const lookupPanel = $('#lookupPanel');
 const lookupResults = $('#lookupResults');
 const lookupStatus = $('#lookupStatus');
 const lookupSourceToggle = $('#lookupSourceToggle');
-let active = 'all';
+let active = 'front';
 const activeSectionKey = 'little-scrapbook-active-section';
 let activeSectionLoaded = false;
 let leftPageCapacity = 8;
@@ -85,6 +87,27 @@ const recommendationSections = new Map([
 const recommendationResults = new Map();
 const recommendationPending = new Set();
 let recommendationVersion = 0;
+let recommendationDay = localRecommendationDay();
+
+function localRecommendationDay() {
+  const now = new Date();
+  return Math.floor((now.getTime() - now.getTimezoneOffset() * 60_000) / 86_400_000);
+}
+
+function refreshRecommendationDay() {
+  const day = localRecommendationDay();
+  if (day === recommendationDay) return false;
+  recommendationDay = day;
+  invalidateRecommendations();
+  return true;
+}
+
+function checkRecommendationDay() {
+  if (refreshRecommendationDay() && recommendationSections.has(active)) render();
+}
+
+window.addEventListener('focus', checkRecommendationDay);
+setInterval(checkRecommendationDay, 60_000);
 
 try {
   const saved = JSON.parse(localStorage.getItem(storageKey));
@@ -101,7 +124,7 @@ function saveLocally(nextItems) {
   items = nextItems;
 }
 
-async function persistEntry(entry, original) {
+async function persistEntry(entry, original, { keepRecommendations = false } = {}) {
   let saved = entry;
   if (storageMode === 'neon') {
     const preserveCover = Boolean(original?.hasPastedCover && !entry.cover && sameEntryTitle(original, entry));
@@ -119,7 +142,7 @@ async function persistEntry(entry, original) {
   const updated = original ? items.map((item) => item.id === original.id ? saved : item) : [...items, saved];
   if (storageMode === 'neon') items = updated;
   else saveLocally(updated);
-  invalidateRecommendations();
+  if (!keepRecommendations) invalidateRecommendations();
   return saved;
 }
 
@@ -144,6 +167,345 @@ function postJSON(path, data, method = 'POST') {
     body: JSON.stringify(data),
   });
 }
+
+const frontPageForm = $('#frontPageForm');
+const frontPageFields = frontPageForm.querySelector('fieldset');
+const frontPageStatus = $('#frontPageStatus');
+const frontPageToolbar = $('#frontPageToolbar');
+const frontPageReading = $('#frontPageReading');
+const editFrontPage = $('#editFrontPage');
+const editFrontText = $('#editFrontText');
+const drawingCanvases = new Map([...document.querySelectorAll('.front-page-canvas')]
+  .map((canvas) => [canvas.dataset.leaf, canvas]));
+const stickerLayers = new Map([...document.querySelectorAll('.front-page-stickers')]
+  .map((layer) => [layer.dataset.leaf, layer]));
+let stickers = [];
+let stickerLeaf = 'right';
+let addingSticker = false;
+const penColor = $('#frontPageInk');
+const eraser = $('#frontPageEraser');
+const brushSize = $('#frontPageSize');
+const undoStroke = $('#undoFrontPageStroke');
+let erasing = false;
+const brushWidths = { pen: 4, eraser: 28 };
+let frontPageEditing = false;
+let frontTextEditing = false;
+let strokes = [];
+let pointCount = 0;
+let drawingPointer;
+let frontPageLoaded = false;
+let frontPageLoading = false;
+let frontPageSaving = false;
+
+function drawLine({ leaf, color, erase, width }, from, to = from) {
+  const drawingCanvas = drawingCanvases.get(leaf);
+  const ink = drawingCanvas.getContext('2d');
+  const [x, y] = [drawingCanvas.width / 1000, drawingCanvas.height / 1000];
+  ink.strokeStyle = color;
+  ink.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
+  ink.lineWidth = width ?? (erase ? 28 : 4);
+  ink.lineCap = 'round';
+  ink.beginPath();
+  ink.moveTo(from[0] * x, from[1] * y);
+  ink.lineTo(to[0] * x + (to === from ? 0.01 : 0), to[1] * y);
+  ink.stroke();
+}
+
+function redrawFrontPage() {
+  for (const canvas of drawingCanvases.values()) canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+  pointCount = 0;
+  for (const stroke of strokes) {
+    stroke.points.forEach((point, index) => drawLine(stroke, stroke.points[index - 1] ?? point, point));
+    pointCount += stroke.points.length;
+  }
+  undoStroke.disabled = !strokes.length;
+}
+
+function updateFrontPageText() {
+  const { title, owner, note } = frontPageForm.elements;
+  $('#frontPageDisplayTitle').textContent = title.value.trim() || 'My media scrapbook';
+  $('#frontPageDisplayOwner').textContent = owner.value.trim() ? 'This book belongs to ' + owner.value.trim() : '';
+  $('#frontPageDisplayNote').textContent = note.value.trim();
+}
+
+function placeSticker(element, sticker) {
+  element.style.left = `${sticker.x / 10}%`;
+  element.style.top = `${sticker.y / 10}%`;
+}
+
+function renderStickers() {
+  for (const [leaf, layer] of stickerLayers) {
+    layer.replaceChildren(...stickers.filter((sticker) => sticker.leaf === leaf).map((sticker) => {
+      const element = document.createElement('div');
+      element.className = 'front-page-sticker';
+      placeSticker(element, sticker);
+      const image = document.createElement('img');
+      image.src = sticker.image;
+      image.alt = 'Pasted sticker';
+      image.draggable = false;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', 'Remove sticker');
+      remove.addEventListener('click', () => {
+        if (frontPageSaving) return;
+        stickers = stickers.filter((item) => item !== sticker);
+        frontPageStatus.textContent = 'Unsaved changes';
+        renderStickers();
+      });
+      let drag;
+      image.addEventListener('pointerdown', (event) => {
+        if (!frontPageEditing || frontPageSaving || event.button !== 0) return;
+        const rect = image.getBoundingClientRect();
+        drag = { id: event.pointerId, x: event.clientX - (rect.left + rect.width / 2),
+          y: event.clientY - (rect.top + rect.height / 2) };
+        image.setPointerCapture(event.pointerId);
+      });
+      function moveSticker(event, destination) {
+        const rect = stickerLayers.get(destination).getBoundingClientRect();
+        sticker.x = Math.round(1000 * Math.min(.96, Math.max(.04, (event.clientX - drag.x - rect.left) / rect.width)));
+        sticker.y = Math.round(1000 * Math.min(.96, Math.max(.04, (event.clientY - drag.y - rect.top) / rect.height)));
+        placeSticker(element, sticker);
+        frontPageStatus.textContent = 'Unsaved changes';
+      }
+      image.addEventListener('pointermove', (event) => {
+        if (drag?.id === event.pointerId && !frontPageSaving) moveSticker(event, sticker.leaf);
+      });
+      image.addEventListener('pointerup', (event) => {
+        if (drag?.id !== event.pointerId || frontPageSaving) return;
+        for (const [destination, target] of stickerLayers) {
+          const rect = target.getBoundingClientRect();
+          if (event.clientX < rect.left || event.clientX > rect.right ||
+              event.clientY < rect.top || event.clientY > rect.bottom) continue;
+          if (destination !== sticker.leaf) {
+            moveSticker(event, destination);
+            sticker.leaf = destination;
+            renderStickers();
+          }
+          break;
+        }
+      });
+      image.addEventListener('lostpointercapture', () => { drag = undefined; });
+      element.append(image, remove);
+      return element;
+    }));
+  }
+}
+
+async function stickerData(file) {
+  if (file.size > 20 * 1024 * 1024) throw new Error('That image is too large.');
+  const bitmap = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement('canvas');
+    for (const size of [520, 360, 240, 160]) {
+      const scale = Math.min(1, size / Math.max(bitmap.width, bitmap.height));
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const image = canvas.toDataURL('image/webp', .85);
+      if (image.length <= 180000) return image;
+    }
+    throw new Error('That image is too large.');
+  } finally {
+    bitmap.close();
+  }
+}
+
+document.addEventListener('paste', async (event) => {
+  if (active !== 'front' || !frontPageEditing || frontPageSaving || frontPageForm.contains(event.target)) return;
+  const file = [...(event.clipboardData?.files ?? [])].find((item) => item.type.startsWith('image/'));
+  if (!file) return;
+  event.preventDefault();
+  if (addingSticker) return;
+  if (stickers.length >= 6) {
+    frontPageStatus.textContent = 'This spread can hold six stickers.';
+    return;
+  }
+  const leaf = stickerLeaf;
+  addingSticker = true;
+  renderFrontPage();
+  try {
+    const image = await stickerData(file);
+    const offset = stickers.length % 4 * 45;
+    stickers.push({ leaf, x: 410 + offset, y: 430 + offset, image });
+    renderStickers();
+    frontPageStatus.textContent = 'Unsaved changes';
+  } catch {
+    frontPageStatus.textContent = 'Couldn’t paste that image. Try a smaller one.';
+  } finally {
+    addingSticker = false;
+    renderFrontPage();
+  }
+});
+
+function renderFrontPage() {
+  const front = active === 'front';
+  const editing = front && frontPageEditing;
+  const textEditing = editing && frontTextEditing;
+  frontPageToolbar.hidden = !front;
+  frontPageReading.hidden = !front || textEditing;
+  frontPageForm.hidden = !textEditing;
+  editFrontPage.hidden = editing;
+  editFrontPage.disabled = !frontPageLoaded;
+  editFrontText.setAttribute('aria-expanded', String(textEditing));
+  $('#frontPageActions').hidden = !editing;
+  $('#saveFrontPage').disabled = frontPageSaving || addingSticker;
+  eraser.setAttribute('aria-pressed', String(erasing));
+  $('#frontPageSizeLabel').textContent = erasing ? 'Eraser size' : 'Pen size';
+  brushSize.min = erasing ? 4 : 1;
+  brushSize.max = erasing ? 80 : 24;
+  brushSize.value = brushWidths[erasing ? 'eraser' : 'pen'];
+  $('#frontPageSizeValue').value = brushSize.value;
+  for (const canvas of drawingCanvases.values()) {
+    canvas.hidden = !front;
+    canvas.classList.toggle('drawing-enabled', editing);
+    canvas.classList.toggle('erasing', editing && erasing);
+  }
+  for (const layer of stickerLayers.values()) {
+    layer.hidden = !front;
+    layer.classList.toggle('stickers-editable', editing && !frontPageSaving);
+  }
+}
+
+editFrontPage.addEventListener('click', () => {
+  if (!frontPageLoaded) return;
+  frontPageEditing = true;
+  renderFrontPage();
+  editFrontText.focus();
+});
+editFrontText.addEventListener('click', () => {
+  frontTextEditing = !frontTextEditing;
+  updateFrontPageText();
+  renderFrontPage();
+  if (frontTextEditing) frontPageForm.elements.title.focus();
+});
+eraser.addEventListener('click', () => {
+  erasing = !erasing;
+  renderFrontPage();
+});
+penColor.addEventListener('input', () => {
+  erasing = false;
+  renderFrontPage();
+});
+brushSize.addEventListener('input', () => {
+  brushWidths[erasing ? 'eraser' : 'pen'] = Number(brushSize.value);
+  $('#frontPageSizeValue').value = brushSize.value;
+});
+
+async function loadFrontPage() {
+  if (frontPageLoaded || frontPageLoading || !['neon', 'browser'].includes(storageMode)) return;
+  frontPageLoading = true;
+  frontPageFields.disabled = true;
+  frontPageStatus.textContent = 'Loading front page…';
+  try {
+    let saved;
+    if (storageMode === 'neon') {
+      const response = await entriesFetch(frontPagePath);
+      if (!response.ok) throw new Error('Front page unavailable');
+      saved = await response.json();
+    } else {
+      saved = JSON.parse(localStorage.getItem(frontPageKey));
+    }
+    for (const field of ['title', 'owner', 'note']) frontPageForm.elements[field].value = saved?.[field] ?? '';
+    strokes = (saved?.strokes ?? []).map((stroke) => stroke.leaf ? stroke : {
+      ...stroke,
+      leaf: 'right',
+      points: stroke.points.map(([x, y]) => [Math.round(60 + x * 0.88), Math.round(220 + y * 0.52)]),
+    });
+    stickers = saved?.stickers ?? [];
+    renderStickers();
+    updateFrontPageText();
+    redrawFrontPage();
+    frontPageLoaded = true;
+    frontPageStatus.textContent = '';
+  } catch {
+    frontPageStatus.textContent = 'Couldn’t load the front page. Reopen it to try again.';
+  } finally {
+    frontPageLoading = false;
+    frontPageFields.disabled = !frontPageLoaded;
+    renderFrontPage();
+  }
+}
+
+function drawingPoint(event, drawingCanvas) {
+  const rect = drawingCanvas.getBoundingClientRect();
+  return [[event.clientX - rect.left, rect.width], [event.clientY - rect.top, rect.height]]
+    .map(([distance, size]) => Math.round(Math.min(1, Math.max(0, distance / size)) * 1000));
+}
+
+for (const [leaf, drawingCanvas] of drawingCanvases) {
+  drawingCanvas.addEventListener('pointerenter', () => { stickerLeaf = leaf; });
+  drawingCanvas.addEventListener('pointerdown', (event) => {
+    if (!frontPageEditing || !frontPageLoaded || frontPageSaving || drawingPointer !== undefined || event.button !== 0) return;
+    if (strokes.length >= 200 || pointCount >= 8000) {
+      frontPageStatus.textContent = 'Drawing is full. Undo a stroke to make room.';
+      return;
+    }
+    drawingPointer = event.pointerId;
+    drawingCanvas.setPointerCapture(drawingPointer);
+    const point = drawingPoint(event, drawingCanvas);
+    const stroke = {
+      leaf, color: penColor.value, erase: erasing,
+      width: brushWidths[erasing ? 'eraser' : 'pen'], points: [point],
+    };
+    strokes.push(stroke);
+    pointCount++;
+    drawLine(stroke, point);
+    frontPageStatus.textContent = 'Unsaved changes';
+    undoStroke.disabled = false;
+  });
+  drawingCanvas.addEventListener('pointermove', (event) => {
+    if (event.pointerId !== drawingPointer || pointCount >= 8000 || frontPageSaving) return;
+    const stroke = strokes.at(-1);
+    const point = drawingPoint(event, drawingCanvas);
+    const last = stroke.points.at(-1);
+    if (point[0] === last[0] && point[1] === last[1]) return;
+    drawLine(stroke, last, point);
+    stroke.points.push(point);
+    pointCount++;
+  });
+  drawingCanvas.addEventListener('lostpointercapture', (event) => {
+    if (event.pointerId === drawingPointer) drawingPointer = undefined;
+  });
+}
+undoStroke.addEventListener('click', () => {
+  if (drawingPointer !== undefined || frontPageSaving || !strokes.length) return;
+  strokes.pop();
+  redrawFrontPage();
+  frontPageStatus.textContent = 'Unsaved changes';
+});
+frontPageForm.addEventListener('input', () => { frontPageStatus.textContent = 'Unsaved changes'; });
+frontPageForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!frontPageEditing || !frontPageLoaded || frontPageSaving || addingSticker || drawingPointer !== undefined) return;
+  const page = {
+    ...Object.fromEntries(new FormData(frontPageForm)),
+    strokes,
+    stickers,
+  };
+  frontPageSaving = true;
+  frontPageFields.disabled = true;
+  frontPageStatus.textContent = 'Saving…';
+  renderFrontPage();
+  try {
+    if (storageMode === 'neon') {
+      const response = await postJSON(frontPagePath, page);
+      if (!response.ok) throw new Error('Front page save failed');
+    } else {
+      localStorage.setItem(frontPageKey, JSON.stringify(page));
+    }
+    frontPageEditing = frontTextEditing = false;
+    updateFrontPageText();
+    frontPageStatus.textContent = '';
+  } catch {
+    frontPageStatus.textContent = 'Couldn’t save the front page. Try again.';
+  } finally {
+    frontPageSaving = false;
+    frontPageFields.disabled = false;
+    renderFrontPage();
+    if (active === 'front' && !frontPageEditing) editFrontPage.focus();
+  }
+});
 
 async function loadEntries() {
   try {
@@ -375,7 +737,7 @@ async function loadRecommendations(type) {
   const version = recommendationVersion;
   recommendationPending.add(type);
   try {
-    const response = await entriesFetch(`/api/recommendations?type=${type}`);
+    const response = await entriesFetch(`/api/recommendations?type=${type}&day=${recommendationDay}`);
     if (response.status === 404) throw new Error('Recommendations aren’t on this server version. Restart the local app or redeploy.');
     if (response.status === 401 || response.status === 403) throw new Error('Sign in again to load your recommendations.');
     const result = await response.json();
@@ -403,12 +765,13 @@ async function loadRecommendations(type) {
 function recommendationCard(item, index) {
   const cover = tileCoverURL(item.cover);
   const icon = types[item.type]?.[2] ?? '▤';
-  const action = item.releaseKind ? 'Log this' : 'Want to try';
+  const type = recommendationSections.get(active);
+  const { label: action, disabled } = recommendationAction(item, type);
   const caption = item.releaseKind ? [item.creator, item.releaseKind].filter(Boolean).join(' · ') :
     item.creator || item.year || '';
   return `<article class="media-card recommendation-card">
-    <button type="button" class="cover recommendation-pick ${item.releaseKind ? 'music' : ''}" data-recommendation="${index}"
-      aria-label="${action} · ${escapeHTML(item.title)}" style="--card:#687e75">
+    <button type="button" class="cover recommendation-preview ${item.releaseKind ? 'music' : ''}" data-recommendation="${index}"
+      aria-label="Preview ${escapeHTML(item.title)}" style="--card:#687e75">
       <span class="cover-icon" aria-hidden="true">${icon}</span>
       ${cover ? `<img src="${escapeHTML(cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
     </button>
@@ -416,12 +779,15 @@ function recommendationCard(item, index) {
       <h3 title="${escapeHTML(item.title)}">${escapeHTML(item.title)}</h3>
       <p class="media-format">${escapeHTML(caption)}</p>
       <p class="recommendation-reason" title="Because you like ${escapeHTML(item.reason)}">${escapeHTML(item.reason)}</p>
-      <button type="button" class="page-label-button recommendation-pick" data-recommendation="${index}">${action}</button>
+      <button type="button" class="page-label-button recommendation-pick" data-recommendation="${index}" ${disabled ? 'disabled' : ''}>${action}</button>
+      <button type="button" class="page-label-button recommendation-dismiss" data-recommendation="${index}"
+        aria-label="Not interested in ${escapeHTML(item.title)}">Not interested</button>
     </div>
   </article>`;
 }
 
 function renderRecommendations(type) {
+  refreshRecommendationDay();
   const [plural, singular] = type === 'music' ? ['Music', 'release'] : types[type];
   const recommendationResult = recommendationResults.get(type);
   $('#recommendationTmdbCredits').hidden = !['movie', 'tv'].includes(type) || !recommendationResult?.titles.length;
@@ -596,12 +962,17 @@ function render() {
   const book = journalSections();
   const sectionIndex = book.findIndex(({ value }) => value === active);
   const draft = active === 'blank';
+  const front = active === 'front';
   const review = active === 'review';
   $('#reviewOverview').hidden = !review;
   $('#reviewGenres').hidden = !review;
-  $('#addTop').hidden = review || forYou || draft;
+  $('#addTop').hidden = review || forYou || draft || front;
+  renderFrontPage();
+  grid.hidden = rightGrid.hidden = front;
+  if (front) loadFrontPage();
   $('#newPage').hidden = draft || !['browser', 'neon'].includes(storageMode);
   recommendationStatus.hidden = !forYou;
+  renderDismissalUndo(recommendationType);
   if (forYou) renderRecommendations(recommendationType);
   else $('#recommendationTmdbCredits').hidden = true;
   if (review) renderSummary();
@@ -610,14 +981,14 @@ function render() {
   nextPage.disabled = sectionIndex === book.length - 1;
   $('#leftPageNumber').textContent = sectionIndex * 2 + 1;
   $('#rightPageNumber').textContent = sectionIndex * 2 + 2;
-  $('#empty').hidden = shown.length > 0 || draft || review || forYou;
+  $('#empty').hidden = shown.length > 0 || draft || review || forYou || front;
   $('#empty').textContent = term ? 'No matching entries.' :
     active === 'current' ? 'Nothing in progress yet.' :
       active === 'want-to-try' ? 'Nothing on your want-to-try list yet.' :
       active === 'repeats' ? 'No re-reads or re-watches yet.' : 'Nothing pasted here yet.';
   $('#sectionTitle').textContent = book[sectionIndex].text;
   $('#sectionTitle').hidden = custom;
-  $('#sectionHeading').hidden = draft || renamingPage;
+  $('#sectionHeading').hidden = front || draft || renamingPage;
   renamePage.textContent = book[sectionIndex].text;
   renamePage.setAttribute('aria-label', `Rename page: ${book[sectionIndex].text}`);
   pageForm.hidden = !(draft || renamingPage);
@@ -659,6 +1030,8 @@ $('#sort').addEventListener('change', render);
 
 function snapshotLeaf(leaf) {
   const copy = leaf.cloneNode(true);
+  const canvas = leaf.querySelector('.front-page-canvas:not([hidden])');
+  if (canvas) copy.querySelector('canvas').getContext('2d').drawImage(canvas, 0, 0);
   // IDs are reserved for the live controls. Snapshot appearance is class-based.
   copy.querySelectorAll('[id]').forEach((element) => element.removeAttribute('id'));
   const scrollTop = leaf.querySelector('.card-grid').scrollTop;
@@ -802,6 +1175,13 @@ function syncStatusOptions(select, type) {
 function syncEntryFields() {
   const type = form.elements.type.value;
   const music = ['album', 'single'].includes(type);
+  titleInput.placeholder = {
+    book: 'Title, author, or ISBN',
+    movie: 'Title or director',
+    tv: 'Title or creator',
+    album: 'Album or artist',
+    single: 'Track or artist',
+  }[type] ?? 'Title';
   const musicFields = $('#musicFields');
   const creatorField = $('#entryCreatorField');
   const genresField = $('#entryGenresField');
@@ -951,7 +1331,7 @@ async function catalogMatches(type, q, options = {}) {
   if (!response.ok) throw new Error(result.error || 'Catalog lookup is unavailable.');
   const { matches } = result;
   const providers = type === 'book' ? ['openlibrary', 'googlebooks', 'private'] :
-    type === 'album' ? ['itunes', 'musicbrainz'] : type === 'single' ? ['itunes'] : ['tmdb'];
+    ['album', 'single'].includes(type) ? ['itunes', 'musicbrainz'] : ['tmdb'];
   if (!Array.isArray(matches) || matches.some((match) => !providers.includes(match?.provider) ||
       typeof match.title !== 'string' || !Array.isArray(match.genres))) {
     throw new Error('The catalog returned an unexpected response. Try again after redeploying.');
@@ -1096,7 +1476,7 @@ function scheduleLookup() {
   const type = form.elements.type.value;
   const q = titleInput.value.trim();
   clearLookup();
-  if (savingEntry || !types[type] || q.length < 3 || q.length > 180) return;
+  if (savingEntry || !types[type] || q.length < (type === 'single' ? 2 : 3) || q.length > 180) return;
   const version = lookupVersion;
   const saved = type === 'book' ? savedBookMatches(q) : savedScreenMatches(type, q);
   if (saved.length) {
@@ -1313,7 +1693,7 @@ function renderSuggestions(type, query, provider, saved, external, pending, erro
       mainBookSearch ? 'No matches in your catalog or Open Library.'
         : type === 'book' ? 'No Google Books matches. Try an ISBN or enter the book manually.'
         : type === 'album' ? 'No matches. Try the album title and artist, or paste an Apple Music album link.'
-          : type === 'single' ? 'No matches. Try the title and artist.'
+          : type === 'single' ? 'No matches. Try the title and artist, or paste an Apple Music track link.'
           : 'No matches. Try a title with its release year, an IMDb link, or enter the details yourself.';
   lookupSourceToggle.hidden = type !== 'book';
   lookupSourceToggle.dataset.source = mainBookSearch ? 'googlebooks' : 'openlibrary';
@@ -1323,7 +1703,7 @@ function renderSuggestions(type, query, provider, saved, external, pending, erro
   let group = lookupResults;
   if (!mainBookSearch && suggestions.length) {
     const source = provider === 'googlebooks' ? 'Google Books search results' :
-      type === 'album' && external.some(({ provider }) => provider === 'musicbrainz') ? 'MusicBrainz and iTunes' :
+      external.some(({ provider }) => provider === 'musicbrainz') ? 'MusicBrainz and iTunes' :
         ['album', 'single'].includes(type) ? (saved.length ? 'Your journal and iTunes' : 'iTunes') :
         saved.length ? 'Your journal and TMDB' : 'TMDB';
     const section = document.createElement('li');
@@ -1449,13 +1829,7 @@ async function showLatestDetails(entry) {
 
 let synopsisRequest = 0;
 
-async function loadSynopsis(entry) {
-  const request = ++synopsisRequest;
-  const section = $('#detailsSynopsis');
-  const message = $('#synopsisText');
-  section.hidden = !['book', 'movie', 'tv'].includes(entry.type);
-  if (section.hidden) return;
-  message.textContent = 'Loading synopsis…';
+async function fetchSynopsis(entry) {
   const params = new URLSearchParams({ type: entry.type, view: 'synopsis', q: entry.title });
   const { catalog, genreEvidence } = entry;
   const values = {
@@ -1465,15 +1839,222 @@ async function loadSynopsis(entry) {
     volume: genreEvidence?.googlebooks?.id ?? (catalog?.provider === 'googlebooks' ? catalog.id : undefined),
   };
   for (const [key, value] of Object.entries(values)) if (value) params.set(key, value);
+  const response = await entriesFetch(`/api/lookup?${params}`);
+  if (!response.ok) throw new Error('Synopsis lookup failed');
+  return (await response.json()).synopsis;
+}
+
+async function loadSynopsis(entry) {
+  const request = ++synopsisRequest;
+  const section = $('#detailsSynopsis');
+  const message = $('#synopsisText');
+  section.hidden = !['book', 'movie', 'tv'].includes(entry.type);
+  if (section.hidden) return;
+  message.textContent = 'Loading synopsis…';
   try {
-    const response = await entriesFetch(`/api/lookup?${params}`);
-    if (!response.ok) throw new Error('Synopsis lookup failed');
-    const { synopsis } = await response.json();
+    const synopsis = await fetchSynopsis(entry);
     if (request === synopsisRequest) message.textContent = synopsis || 'No synopsis available.';
   } catch {
     if (request === synopsisRequest) message.textContent = 'Couldn’t load the synopsis.';
   }
 }
+
+const recommendationDialog = $('#recommendationDialog');
+let previewedRecommendation;
+const recommendationSaveDrafts = new Map();
+const pendingRecommendationSaves = new Set();
+const pendingRecommendationDismissals = new Set();
+const recentRecommendationDismissals = new Map();
+const undoDismissalButton = $('#undoRecommendationDismissal');
+
+function renderDismissalUndo(type) {
+  const dismissal = recentRecommendationDismissals.get(type);
+  $('#recommendationUndo').hidden = !dismissal;
+  $('#recommendationUndoMessage').textContent = dismissal?.error ??
+    (dismissal ? `Hidden: ${dismissal.item.title}` : '');
+  undoDismissalButton.disabled = Boolean(dismissal?.pending);
+}
+
+function recommendationKey(item, type) {
+  return `${type}:${item.provider}:${item.id}`;
+}
+
+function savedRecommendationEntry(item, type) {
+  return items.find((entry) => entry.type === type && entry.status === 'Want to try' &&
+    (entry.catalog && item.provider && item.id
+      ? entry.catalog.provider === item.provider && entry.catalog.id === item.id
+      : matchText(entry.title) === matchText(item.title) &&
+        (!entry.year || !item.year || Number(entry.year) === Number(item.year)) &&
+        (!entry.creator || !item.creator || matchText(entry.creator) === matchText(item.creator))));
+}
+
+function recommendationAction(item, type) {
+  const dismissing = pendingRecommendationDismissals.has(recommendationKey(item, type));
+  if (type === 'music') return { label: 'Log this', disabled: dismissing };
+  const saved = savedRecommendationEntry(item, type);
+  const pending = pendingRecommendationSaves.has(recommendationKey(item, type));
+  return { label: pending ? (saved ? 'Removing…' : 'Saving…') : saved ? 'Saved · Undo' : 'Want to try',
+    disabled: pending || dismissing };
+}
+
+function setRecommendationAction(button, item, type) {
+  const { label, disabled } = recommendationAction(item, type);
+  button.textContent = label;
+  button.disabled = disabled;
+}
+
+function updateRecommendationActions(item, type) {
+  if (recommendationSections.get(active) === type) {
+    const index = recommendationResults.get(type)?.titles.indexOf(item);
+    collection.querySelectorAll(`.recommendation-pick[data-recommendation="${index}"]`)
+      .forEach((button) => setRecommendationAction(button, item, type));
+  }
+  if (previewedRecommendation?.item === item && previewedRecommendation.type === type) {
+    setRecommendationAction($('#saveRecommendation'), item, type);
+  }
+}
+
+async function previewRecommendation(item, type) {
+  const preview = { item, type };
+  previewedRecommendation = preview;
+  const message = $('#recommendationSynopsis');
+  $('#recommendationTitle').textContent = item.title;
+  $('#recommendationByline').textContent = [item.creator, item.releaseKind, item.year].filter(Boolean).join(' · ');
+  setRecommendationAction($('#saveRecommendation'), item, type);
+  $('#dismissRecommendation').disabled = pendingRecommendationDismissals.has(recommendationKey(item, type));
+  $('#recommendationSaveStatus').textContent = '';
+  message.textContent = type === 'music'
+    ? [item.collectionName && `From ${item.collectionName}`, item.trackCount && `${item.trackCount} tracks`,
+      item.releaseDate && `Released ${item.releaseDate}`, ...(item.genres ?? [])].filter(Boolean).join(' · ') ||
+      'No release summary available.'
+    : 'Loading synopsis…';
+  recommendationDialog.showModal();
+  if (type === 'music') return;
+  try {
+    const catalog = item.id && item.provider ? { id: item.id, provider: item.provider } : undefined;
+    const synopsis = await fetchSynopsis({ ...item, type, catalog });
+    if (previewedRecommendation === preview) message.textContent = synopsis || 'No synopsis available.';
+  } catch {
+    if (previewedRecommendation === preview) message.textContent = 'Couldn’t load the synopsis.';
+  }
+}
+
+async function logRecommendation(item, type) {
+  if (recommendationAction(item, type).disabled) return;
+  if (type === 'music') {
+    openEntryForm();
+    if (!dialog.open) return;
+    form.elements.type.value = item.type;
+    form.elements.status.value = 'Finished';
+    selectSuggestion(item);
+    return;
+  }
+  if (recommendationAction(item, type).disabled || !['browser', 'neon'].includes(storageMode)) return;
+  const key = recommendationKey(item, type);
+  const saved = savedRecommendationEntry(item, type);
+  pendingRecommendationSaves.add(key);
+  updateRecommendationActions(item, type);
+  const announce = (message) => {
+    if (recommendationDialog.open && previewedRecommendation?.item === item) {
+      $('#recommendationSaveStatus').textContent = message;
+    } else if (recommendationSections.get(active) === type) {
+      recommendationStatus.textContent = message;
+    }
+  };
+  try {
+    if (saved) {
+      await removeEntry(String(saved.id), 'undo-want-to-try');
+      announce(`Removed ${item.title} from Want to Try.`);
+      return;
+    }
+    const id = recommendationSaveDrafts.get(key) ?? crypto.randomUUID();
+    recommendationSaveDrafts.set(key, id);
+    await persistEntry({
+      id, date: Date.now(), type, status: 'Want to try', rating: null,
+      title: item.title, creator: item.creator ?? '', year: validPublicationYear(item.year) ? item.year : '',
+      format: '', note: '',
+      cover: coverURL(item.cover), catalog: { provider: item.provider, id: item.id },
+      genres: type === 'book' ? (item.genres ?? []).slice(0, 15) : [],
+      genreEvidence: item.genreEvidence,
+      catalogGenres: type === 'book' ? item.catalogGenres : item.genres,
+      tmdbKeywords: item.tmdbKeywords,
+    }, undefined, { keepRecommendations: true });
+    recommendationSaveDrafts.delete(key);
+    announce(`Saved ${item.title} to Want to Try.`);
+  } catch {
+    announce(saved ? 'Couldn’t undo this save. Try again.' : 'Couldn’t save this recommendation. Try again.');
+  } finally {
+    pendingRecommendationSaves.delete(key);
+    updateRecommendationActions(item, type);
+  }
+}
+
+async function dismissRecommendation(item, type, button) {
+  const key = recommendationKey(item, type);
+  if (pendingRecommendationSaves.has(key) || pendingRecommendationDismissals.has(key)) return;
+  pendingRecommendationDismissals.add(key);
+  button.disabled = true;
+  updateRecommendationActions(item, type);
+  try {
+    const payload = {
+      type: type === 'music' ? item.type : type,
+      title: item.title, creator: item.creator ?? '', year: validPublicationYear(item.year) ? item.year : '',
+      catalog: { provider: item.provider, id: item.id },
+      genres: (item.genres ?? []).slice(0, 15),
+      catalogGenres: item.catalogGenres,
+      genreEvidence: item.genreEvidence,
+      tmdbKeywords: item.tmdbKeywords,
+    };
+    const response = await postJSON('/api/entries?action=dismiss-recommendation', payload);
+    if (!response.ok) throw new Error('Dismissal failed');
+    recentRecommendationDismissals.set(type, { item, payload });
+    if (recommendationDialog.open && previewedRecommendation?.item === item) recommendationDialog.close();
+    invalidateRecommendations();
+    render();
+    if (recommendationSections.get(active) === type) undoDismissalButton.focus();
+  } catch {
+    const status = recommendationDialog.open && previewedRecommendation?.item === item
+      ? $('#recommendationSaveStatus') : recommendationStatus;
+    status.textContent = 'Couldn’t hide this recommendation. Try again.';
+  } finally {
+    pendingRecommendationDismissals.delete(key);
+    button.disabled = false;
+    updateRecommendationActions(item, type);
+  }
+}
+
+undoDismissalButton.addEventListener('click', async () => {
+  const type = recommendationSections.get(active);
+  const dismissal = recentRecommendationDismissals.get(type);
+  if (!dismissal || dismissal.pending) return;
+  dismissal.pending = true;
+  dismissal.error = undefined;
+  renderDismissalUndo(type);
+  try {
+    const response = await postJSON('/api/entries?action=undo-dismiss-recommendation', dismissal.payload);
+    if (!response.ok) throw new Error('Undo failed');
+    if (recentRecommendationDismissals.get(type) === dismissal) recentRecommendationDismissals.delete(type);
+    invalidateRecommendations();
+    render();
+  } catch {
+    dismissal.pending = false;
+    dismissal.error = 'Couldn’t undo the dismissal. Try again.';
+    renderDismissalUndo(recommendationSections.get(active));
+  }
+});
+
+$('#dismissRecommendation').addEventListener('click', (event) => {
+  if (!previewedRecommendation) return;
+  const { item, type } = previewedRecommendation;
+  dismissRecommendation(item, type, event.currentTarget);
+});
+
+$('#saveRecommendation').addEventListener('click', () => {
+  if (!previewedRecommendation) return;
+  const { item, type } = previewedRecommendation;
+  if (type === 'music') recommendationDialog.close();
+  logRecommendation(item, type);
+});
 
 function showDetails(entry) {
   detailedEntry = entry;
@@ -1636,15 +2217,15 @@ async function changeEntryStatus(entry, status, button) {
 }
 
 collection.addEventListener('click', (event) => {
-  const pick = event.target.closest('.recommendation-pick');
+  const pick = event.target.closest('.recommendation-pick, .recommendation-dismiss') ??
+    event.target.closest('.recommendation-card')?.querySelector('.recommendation-preview');
   if (pick) {
     const type = recommendationSections.get(active);
     const item = recommendationResults.get(type)?.titles[Number(pick.dataset.recommendation)];
     if (!item || savingEntry) return;
-    openEntryForm();
-    form.elements.type.value = type === 'music' ? item.type : type;
-    form.elements.status.value = type === 'music' ? 'Finished' : 'Want to try';
-    selectSuggestion(item);
+    if (pick.classList.contains('recommendation-preview')) previewRecommendation(item, type);
+    else if (pick.classList.contains('recommendation-dismiss')) dismissRecommendation(item, type, pick);
+    else logRecommendation(item, type);
     return;
   }
   const tile = event.target.closest('.media-card');
@@ -1657,23 +2238,28 @@ collection.addEventListener('click', (event) => {
   else showLatestDetails(entry);
 });
 
+async function removeEntry(id, action) {
+  const remaining = () => items.filter((entry) => String(entry.id) !== id);
+  if (storageMode === 'neon') {
+    const query = new URLSearchParams({ id });
+    if (action) query.set('action', action);
+    const response = await entriesFetch(`/api/entries?${query}`, { method: 'DELETE' });
+    if (!response.ok) throw new Error('Delete failed');
+    items = remaining();
+  } else {
+    saveLocally(remaining());
+  }
+  pastedCoverCache.delete(id);
+}
+
 collection.addEventListener('click', async (event) => {
   const button = event.target.closest('.delete');
   if (!button || !['browser', 'neon'].includes(storageMode) ||
       !confirm('Peel this one out of the scrapbook?')) return;
   button.disabled = true;
   try {
-    if (storageMode === 'neon') {
-      const response = await entriesFetch(`/api/entries?id=${encodeURIComponent(button.dataset.id)}`, {
-        method: 'DELETE',
-      });
-      if (!response.ok) throw new Error('Delete failed');
-      items = items.filter((entry) => String(entry.id) !== button.dataset.id);
-    } else {
-      saveLocally(items.filter((entry) => String(entry.id) !== button.dataset.id));
-    }
+    await removeEntry(button.dataset.id);
     invalidateRecommendations();
-    pastedCoverCache.delete(button.dataset.id);
     render();
   } catch {
     button.disabled = false;

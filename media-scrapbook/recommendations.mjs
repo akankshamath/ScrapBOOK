@@ -75,9 +75,15 @@ function alreadyLogged(candidate, entries, type) {
   ));
 }
 
-export function rankRecommendations(candidates, entries, model, type = 'book', limit = 10) {
+export function rankRecommendations(candidates, entries, model, type = 'book', limit = 10, feedback = []) {
   const unique = new Map();
   const results = [];
+  const negative = new Map();
+  for (const entry of feedback.filter((entry) => entry.type === type)) {
+    for (const key of genreFeatures(entry).keys()) {
+      negative.set(key, Math.min(0.28, (negative.get(key) ?? 0) + 0.07));
+    }
+  }
   for (const book of candidates) {
     const key = type === 'book' ? `${bookText(book.title)}|${bookText(book.creator ?? '')}` : book.id;
     const previous = unique.get(key);
@@ -89,14 +95,16 @@ export function rankRecommendations(candidates, entries, model, type = 'book', l
     }
   }
   for (const [key, book] of unique) {
-    if (alreadyLogged(book, entries, type)) continue;
+    if (alreadyLogged(book, entries, type) || alreadyLogged(book, feedback, type)) continue;
     // A reader with only broad labels still gets results for those labels.
-    const features = [...genreFeatures(book, true).keys()].filter((genre) => model.coefficients.has(genre));
+    const candidateFeatures = [...genreFeatures(book, true).keys()];
+    const features = candidateFeatures.filter((genre) => model.coefficients.has(genre));
     const liked = features.filter((genre) => (model.coefficients.get(genre) ?? 0) > 0.05)
       .sort((a, b) => model.coefficients.get(b) - model.coefficients.get(a));
     if (!liked.length) continue;
     const score = features.reduce((sum, genre) => sum + model.coefficients.get(genre), 0)
-      / Math.sqrt(features.length);
+      / Math.sqrt(features.length) -
+      candidateFeatures.reduce((sum, key) => sum + (negative.get(key) ?? 0), 0) / Math.sqrt(candidateFeatures.length);
     if (score > 0) results.push({
       book: { ...book, reason: model.labels.get(liked[0]) }, score, key,
     });
@@ -104,6 +112,15 @@ export function rankRecommendations(candidates, entries, model, type = 'book', l
   return results.sort((a, b) => b.score - a.score || (b.book.popularity ?? 0) - (a.book.popularity ?? 0) ||
     a.key.localeCompare(b.key))
     .slice(0, limit).map(({ book }) => book);
+}
+
+export function dailyRecommendations(ranked, day, limit = 10) {
+  if (!ranked.length) return [];
+  const anchors = ranked.length > limit ? ranked.slice(0, 2) : [];
+  const pool = ranked.slice(anchors.length);
+  const step = pool.length <= 8 ? 1 : pool.length % 7 ? 7 : 5;
+  const start = (day * step) % pool.length;
+  return [...anchors, ...pool.slice(start), ...pool.slice(0, start)].slice(0, limit);
 }
 
 const subjectCache = new Map();
@@ -135,7 +152,7 @@ async function loadSubject(genre, label) {
   return books;
 }
 
-export async function recommendBooks(entries) {
+export async function recommendBooks(entries, feedback = [], day = Math.floor(Date.now() / 86_400_000)) {
   const model = trainPreferences(entries);
   // Only standardized genres inferred from public catalog subjects go into external requests.
   const publicGenres = new Set([...knownBookGenreKeys, ...entries.flatMap((entry) =>
@@ -147,7 +164,8 @@ export async function recommendBooks(entries) {
   const results = await Promise.allSettled(favorites.map(([genre]) => loadSubject(genre, model.labels.get(genre))));
   if (results.every(({ status }) => status === 'rejected')) throw new Error('Book catalog unavailable');
   const candidates = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
-  return { trainingCount: model.trainingCount, books: rankRecommendations(candidates, entries, model) };
+  const ranked = rankRecommendations(candidates, entries, model, 'book', 36, feedback);
+  return { trainingCount: model.trainingCount, books: dailyRecommendations(ranked, day) };
 }
 
 const publicScreenQueries = {
@@ -209,16 +227,17 @@ async function loadScreenPool(type, token) {
   return promise;
 }
 
-export async function recommendScreen(entries, type, token) {
+export async function recommendScreen(entries, type, token, feedback = [], day = Math.floor(Date.now() / 86_400_000)) {
   const model = trainPreferences(entries, type);
   if (![...model.coefficients.values()].some((score) => score > 0.05)) {
     return { trainingCount: model.trainingCount, titles: [] };
   }
   const candidates = await loadScreenPool(type, token);
-  return { trainingCount: model.trainingCount, titles: rankRecommendations(candidates, entries, model, type) };
+  const ranked = rankRecommendations(candidates, entries, model, type, 36, feedback);
+  return { trainingCount: model.trainingCount, titles: dailyRecommendations(ranked, day) };
 }
 
-export async function recommendMusic(entries) {
+export async function recommendMusic(entries, feedback = [], day = Math.floor(Date.now() / 86_400_000)) {
   const history = entries.filter(({ status }) => status === 'Finished');
   const model = trainPreferences(history.map((entry) => ({ ...entry, type: 'music' })), 'music');
   const counts = new Map();
@@ -245,8 +264,9 @@ export async function recommendMusic(entries) {
     ['album', 'single'].map((type) => searchITunes(type, term))));
   if (results.every(({ status }) => status === 'rejected')) throw new Error('iTunes unavailable');
   const candidates = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
-  const buckets = ['Album', 'EP', 'Single'].map((kind) => rankRecommendations(
-    candidates.filter(({ releaseKind }) => releaseKind === kind), entries, model, kind === 'Single' ? 'single' : 'album'));
+  const buckets = ['Album', 'EP', 'Single'].map((kind) => dailyRecommendations(rankRecommendations(
+    candidates.filter(({ releaseKind }) => releaseKind === kind), entries, model,
+    kind === 'Single' ? 'single' : 'album', 36, feedback), day));
   const titles = [];
   for (let index = 0; index < 10 && titles.length < 10; index++) {
     for (const bucket of buckets) if (bucket[index] && titles.length < 10) titles.push(bucket[index]);

@@ -22,6 +22,28 @@ function validCover(cover) {
   return cover.length <= 4096 && /^https?:\/\//i.test(cover) && URL.canParse(cover);
 }
 
+function parseFrontPage(page) {
+  const { title, owner, note, strokes, stickers = [] } = page ?? {};
+  if (typeof title !== 'string' || title.length > 80 || typeof owner !== 'string' || owner.length > 80 ||
+      typeof note !== 'string' || note.length > 1000 || !Array.isArray(strokes) || strokes.length > 200) return null;
+  let points = 0;
+  for (const stroke of strokes) {
+    if (!/^#[a-f0-9]{6}$/i.test(stroke?.color ?? '') || !Array.isArray(stroke.points) ||
+        (stroke.leaf !== undefined && !['left', 'right'].includes(stroke.leaf)) ||
+        (stroke.erase !== undefined && typeof stroke.erase !== 'boolean') ||
+        (stroke.width !== undefined && (!Number.isInteger(stroke.width) || stroke.width < 1 || stroke.width > 80)) ||
+        !stroke.points.length || (points += stroke.points.length) > 8000 ||
+        stroke.points.some((point) => !Array.isArray(point) || point.length !== 2 ||
+          point.some((coordinate) => !Number.isInteger(coordinate) || coordinate < 0 || coordinate > 1000))) return null;
+  }
+  if (!Array.isArray(stickers) || stickers.length > 6 || stickers.some((sticker) =>
+    !['left', 'right'].includes(sticker?.leaf) ||
+    ![sticker.x, sticker.y].every((coordinate) => Number.isInteger(coordinate) && coordinate >= 0 && coordinate <= 1000) ||
+    typeof sticker.image !== 'string' || sticker.image.length > 180000 ||
+    !/^data:image\/(webp|png|jpeg);base64,[a-z0-9+/]+={0,2}$/i.test(sticker.image))) return null;
+  return { title, owner, note, strokes, stickers };
+}
+
 function parseEntry(entry) {
   const validRating = typeof entry?.rating === 'number' && Number.isInteger(entry.rating * 2) &&
     entry.rating >= 0.5 && entry.rating <= 5;
@@ -86,7 +108,7 @@ function parseEntry(entry) {
     const googleBooks = entry.type === 'book' && provider === 'googlebooks' && /^[\w-]{1,80}$/.test(id ?? '');
     const tmdb = ['movie', 'tv'].includes(entry.type) && provider === 'tmdb' && /^\d{1,12}$/.test(id);
     const itunes = ['album', 'single'].includes(entry.type) && provider === 'itunes' && /^\d{1,12}$/.test(id);
-    const musicbrainz = entry.type === 'album' && provider === 'musicbrainz' && releaseGroupId.test(id);
+    const musicbrainz = ['album', 'single'].includes(entry.type) && provider === 'musicbrainz' && releaseGroupId.test(id);
     if (!openLibrary && !googleBooks && !tmdb && !itunes && !musicbrainz) return null;
     result.catalog = { provider, id: String(id) };
     if ((tmdb || itunes || musicbrainz) && Array.isArray(entry.catalogGenres)) {
@@ -146,7 +168,8 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
       return respond(503, { code: 'neon_unconfigured' });
     }
     const pages = query.get('collection') === 'pages';
-    const methods = lookup || recommendations || covers ? ['GET'] : pages ? ['GET', 'POST'] : ['GET', 'POST', 'PATCH', 'DELETE'];
+    const frontPage = query.get('collection') === 'front-page';
+    const methods = lookup || recommendations || covers ? ['GET'] : pages || frontPage ? ['GET', 'POST'] : ['GET', 'POST', 'PATCH', 'DELETE'];
     if (!methods.includes(request.method)) {
       response.setHeader('Allow', methods.join(', '));
       return respond(405, { error: 'Method not allowed.' });
@@ -166,6 +189,17 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
           id text PRIMARY KEY,
           title text NOT NULL,
           created_at bigint NOT NULL
+        )`,
+        sql`CREATE TABLE IF NOT EXISTS scrapbook_front_page (
+          id text PRIMARY KEY,
+          page jsonb NOT NULL
+        )`,
+        sql`CREATE TABLE IF NOT EXISTS scrapbook_recommendation_feedback (
+          media_type text NOT NULL,
+          provider text NOT NULL,
+          catalog_id text NOT NULL,
+          item jsonb NOT NULL,
+          PRIMARY KEY (media_type, provider, catalog_id)
         )`,
         sql`CREATE TABLE IF NOT EXISTS scrapbook_books (
           id text PRIMARY KEY,
@@ -208,13 +242,20 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
         if (['movie', 'tv'].includes(type) && !token) {
           return respond(503, { error: 'Movie and TV recommendations need a configured TMDB read token.' });
         }
-        const rows = await sql`SELECT entry - 'note' - 'cover' AS entry FROM scrapbook_entries
-          WHERE entry->>'type' = ANY(${type === 'music' ? ['album', 'single'] : [type]}::text[])
-          ORDER BY logged_at DESC`;
+        const mediaTypes = type === 'music' ? ['album', 'single'] : [type];
+        const requestedDay = query.get('day');
+        const day = /^\d{1,6}$/.test(requestedDay ?? '') ? Number(requestedDay) : undefined;
+        const [rows, dismissals] = await Promise.all([
+          sql`SELECT entry - 'note' - 'cover' AS entry FROM scrapbook_entries
+            WHERE entry->>'type' = ANY(${mediaTypes}::text[]) ORDER BY logged_at DESC`,
+          sql`SELECT item FROM scrapbook_recommendation_feedback WHERE media_type = ANY(${mediaTypes}::text[])`,
+        ]);
         try {
           const history = rows.map(({ entry }) => entry);
-          const result = type === 'book' ? await recommendBooks(history) :
-            type === 'music' ? await recommendMusic(history) : await recommendScreen(history, type, token);
+          const feedback = dismissals.map(({ item }) => item);
+          const result = type === 'book' ? await recommendBooks(history, feedback, day) :
+            type === 'music' ? await recommendMusic(history, feedback, day) :
+              await recommendScreen(history, type, token, feedback, day);
           return respond(200, result);
         } catch {
           const catalog = type === 'book' ? 'Open Library' : type === 'music' ? 'iTunes' : 'TMDB';
@@ -223,6 +264,10 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
       }
 
       if (request.method === 'GET') {
+        if (frontPage) {
+          const [saved] = await sql`SELECT page FROM scrapbook_front_page WHERE id = 'front'`;
+          return respond(200, saved?.page ?? null);
+        }
         if (pages) {
           return respond(200, await sql`SELECT id, title FROM scrapbook_pages ORDER BY created_at, id`);
         }
@@ -240,6 +285,12 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
       if (request.method === 'DELETE') {
         const id = query.get('id');
         if (!idPattern.test(id ?? '')) return respond(400, { error: 'Invalid entry ID.' });
+        if (query.get('action') === 'undo-want-to-try') {
+          const [removed] = await sql`UPDATE scrapbook_entries SET entry = NULL WHERE id = ${id}
+            AND (entry IS NULL OR entry->>'status' = 'Want to try') RETURNING id`;
+          if (!removed) return respond(409, { error: 'This entry is no longer on Want to Try.' });
+          return respond(200, { deleted: true });
+        }
         // Keep the ID so a retried browser import cannot restore a deleted entry.
         await sql`UPDATE scrapbook_entries SET entry = NULL WHERE id = ${id}`;
         return respond(200, { deleted: true });
@@ -263,6 +314,33 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
         payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
         return respond(400, { error: 'Invalid JSON.' });
+      }
+      const action = query.get('action');
+      if (!pages && !frontPage && request.method === 'POST' &&
+          ['dismiss-recommendation', 'undo-dismiss-recommendation'].includes(action)) {
+        const item = parseEntry({
+          ...payload, id: '00000000-0000-0000-0000-000000000000',
+          date: 0, status: 'Want to try', rating: null, cover: '',
+        });
+        if (!item?.catalog) return respond(400, { error: 'A valid catalog recommendation is required.' });
+        const { type, title, creator, year, catalog, catalogGenres, genres, tmdbKeywords } = item;
+        if (action === 'undo-dismiss-recommendation') {
+          await sql`DELETE FROM scrapbook_recommendation_feedback WHERE media_type = ${type}
+            AND provider = ${catalog.provider} AND catalog_id = ${catalog.id}`;
+          return respond(200, { dismissed: false });
+        }
+        await sql`INSERT INTO scrapbook_recommendation_feedback (media_type, provider, catalog_id, item)
+          VALUES (${type}, ${catalog.provider}, ${catalog.id},
+            ${JSON.stringify({ type, title, creator, year, catalog, catalogGenres, genres, tmdbKeywords })}::jsonb)
+          ON CONFLICT (media_type, provider, catalog_id) DO UPDATE SET item = EXCLUDED.item`;
+        return respond(200, { dismissed: true });
+      }
+      if (frontPage) {
+        const page = parseFrontPage(payload);
+        if (!page) return respond(400, { error: 'Check the front page text and drawing size.' });
+        await sql`INSERT INTO scrapbook_front_page (id, page) VALUES ('front', ${JSON.stringify(page)}::jsonb)
+          ON CONFLICT (id) DO UPDATE SET page = EXCLUDED.page`;
+        return respond(200, { saved: true });
       }
       if (!pages && request.method === 'POST' && query.get('action') === 'refresh-screen-genres') {
         const ids = payload?.ids;

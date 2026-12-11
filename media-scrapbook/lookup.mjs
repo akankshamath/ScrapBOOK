@@ -22,17 +22,18 @@ function bookQuery(query) {
   return /^(?:\d{9}[\dXx]|\d{13})$/.test(isbn) ? `isbn:${isbn}` : query;
 }
 
-function partialTitleQuery(query) {
+function partialBookQuery(query) {
   const tokens = bookText(query).match(/[\p{L}\p{N}]+/gu);
   if (!tokens?.length) return '';
   const tail = tokens.pop();
-  return `title_suggest:(${[...tokens, `${tail}*`].join(' AND ')})`;
+  const terms = [...tokens, `${tail}*`].join(' AND ');
+  return `(title_suggest:(${terms}) OR author_name:(${terms}))`;
 }
 
 async function searchOpenLibrary(query, autocomplete) {
   const url = new URL('https://openlibrary.org/search.json');
   const fullQuery = bookQuery(query);
-  const prefixQuery = autocomplete && !fullQuery.startsWith('isbn:') ? partialTitleQuery(query) : '';
+  const prefixQuery = autocomplete && !fullQuery.startsWith('isbn:') ? partialBookQuery(query) : '';
   url.searchParams.set('q', prefixQuery || fullQuery);
   url.searchParams.set('limit', prefixQuery ? '18' : '6');
   url.searchParams.set('fields', 'key,title,author_name,first_publish_year,cover_i,subject');
@@ -44,9 +45,13 @@ async function searchOpenLibrary(query, autocomplete) {
   }
   if (prefixQuery) {
     const prefix = bookText(query);
-    const rank = ({ title }) => {
+    const rank = ({ title, author_name: authors = [] }) => {
       const key = bookText(title ?? '');
-      return key === prefix ? 2 : key.startsWith(prefix) ? 1 : 0;
+      const names = authors.map(bookText);
+      if (key === prefix) return 4;
+      if (names.some((name) => name === prefix || name.split(' ').filter((part) => part.length > 1).join(' ') === prefix)) return 3;
+      if (key.startsWith(prefix)) return 2;
+      return names.some((name) => name.startsWith(prefix) || name.split(' ').some((part) => part.startsWith(prefix))) ? 1 : 0;
     };
     docs.sort((a, b) => rank(b) - rank(a));
   }
@@ -86,18 +91,24 @@ function getVolumeInfo(id, key) {
   });
 }
 
-async function searchGoogleBooks(query, key) {
+async function searchGoogleBooks(query, key, author = '') {
   const url = new URL('https://www.googleapis.com/books/v1/volumes');
   const raw = bookQuery(query);
   const titleQuery = raw.startsWith('isbn:') ? raw : `intitle:"${raw.replaceAll('"', '')}"`;
-  url.searchParams.set('q', titleQuery);
+  const authorQuery = author && !raw.startsWith('isbn:') ? ` inauthor:"${author.replaceAll('"', '')}"` : '';
+  url.searchParams.set('q', titleQuery + authorQuery);
   url.searchParams.set('printType', 'books');
   url.searchParams.set('maxResults', '6');
   url.searchParams.set('key', key);
   let { items = [] } = await getJSON(url);
   if (!items.length && titleQuery !== raw) {
-    url.searchParams.set('q', raw);
+    url.searchParams.set('q', raw + authorQuery);
     ({ items = [] } = await getJSON(url));
+  }
+  if (!author && titleQuery !== raw && !items.some(({ volumeInfo }) => bookText(volumeInfo?.title ?? '') === bookText(query))) {
+    url.searchParams.set('q', `inauthor:"${query.replaceAll('"', '')}"`);
+    const authorResults = await getJSON(url).catch(() => ({}));
+    items = [...new Map([...(authorResults.items ?? []), ...items].map((item) => [item.id, item])).values()];
   }
   return items.filter(({ id, volumeInfo }) => /^[\w-]{1,80}$/.test(id ?? '') && volumeInfo?.title)
     .map(({ id, volumeInfo }) => {
@@ -106,6 +117,7 @@ async function searchGoogleBooks(query, key) {
         provider: 'googlebooks',
         title: volumeInfo.title,
         creator: volumeInfo.authors?.join(', '),
+        ...(author ? { synopsis: synopsisText(volumeInfo.description) } : {}),
         isbn: (volumeInfo.industryIdentifiers ?? [])
           .filter(({ type }) => type === 'ISBN_13' || type === 'ISBN_10')
           .map(({ identifier }) => isbn13(identifier)).find(Boolean),
@@ -132,7 +144,24 @@ async function searchBooks(query, provider, autocomplete) {
   return successful.flatMap((result) => result.value);
 }
 
-async function searchScreen(type, query, token) {
+async function searchScreenPeople(type, query, headers) {
+  const base = 'https://api.themoviedb.org/3';
+  const term = bookText(query);
+  if (term.length < 4) return [];
+  const { results } = await getJSON(`${base}/search/person?${new URLSearchParams({ query })}`, headers);
+  const people = results.filter(({ name, id }) => Number.isInteger(id) && name &&
+    (bookText(name).startsWith(term) || bookText(name).endsWith(` ${term}`))).slice(0, 2);
+  const job = type === 'movie' ? 'Director' : 'Creator';
+  const credits = await Promise.allSettled(people.map(async ({ id, name }) => {
+    const { crew } = await cached(`tmdb-credits:${id}`, () => getJSON(`${base}/person/${id}/combined_credits`, headers));
+    return (crew ?? []).filter((item) => item.media_type === type && item.job === job)
+      .sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0))
+      .slice(0, 8).map((item) => ({ ...item, creator: name }));
+  }));
+  return credits.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+}
+
+async function searchScreen(type, query, token, includePeople = false) {
   const base = 'https://api.themoviedb.org/3';
   const headers = { Authorization: `Bearer ${token}` };
   const imdb = query.match(/^(?:https?:\/\/(?:www\.)?imdb\.com\/title\/)?(tt\d{7,12})(?:[/?#].*)?$/i);
@@ -146,10 +175,11 @@ async function searchScreen(type, query, token) {
   const url = new URL(`${base}/search/${type}`);
   url.searchParams.set('query', title);
   if (dated) url.searchParams.set(type === 'movie' ? 'primary_release_year' : 'first_air_date_year', dated[2] ?? dated[3]);
-  let [{ results }, { genres }] = await Promise.all([
+  let [{ results }, { genres }, people] = await Promise.all([
     getJSON(url, headers),
     cached(`genres:${type}`, () => getJSON(`${base}/genre/${type}/list`, headers), 86_400_000)
       .catch(() => ({ genres: [] })),
+    includePeople && !dated ? searchScreenPeople(type, title, headers).catch(() => []) : [],
   ]);
   if (dated && !results.length) {
     url.search = new URLSearchParams({ query }).toString();
@@ -158,10 +188,14 @@ async function searchScreen(type, query, token) {
   const names = new Map(genres.map(({ id, name }) => [id, name]));
   const exact = (item) => [item.title, item.name, item.original_title, item.original_name]
     .some((name) => name && bookText(name) === bookText(title));
-  return results.sort((a, b) => Number(exact(b)) - Number(exact(a))).map((item) => ({
+  const ranked = [...results.filter(exact), ...people, ...results.filter((item) => !exact(item))];
+  const unique = new Map();
+  for (const item of ranked) if (!unique.has(item.id)) unique.set(item.id, item);
+  return [...unique.values()].map((item) => ({
     id: String(item.id),
     provider: 'tmdb',
     title: item.title ?? item.name,
+    creator: item.creator,
     year: Number((item.release_date ?? item.first_air_date)?.slice(0, 4)) || undefined,
     cover: /^\/[a-z0-9_.-]+$/i.test(item.poster_path ?? '')
       ? `https://image.tmdb.org/t/p/w500${item.poster_path}` : '',
@@ -258,29 +292,48 @@ async function bookSynopsis(params, title) {
   const key = process.env.GOOGLE_BOOKS_API_KEY;
   if (!/^\/works\/OL\d+W$/.test(work ?? '')) work = undefined;
   if (!key || !/^[\w-]{1,80}$/.test(volume ?? '')) volume = undefined;
-  if (!work && !volume) {
-    const creator = bookText(params.get('creator') ?? '');
-    const isbn = isbn13(params.get('isbn'));
-    if (!isbn && !creator) return '';
+  const author = params.get('creator') ?? '';
+  const isbn = isbn13(params.get('isbn'));
+  const authorNames = new Set(author.split(',').map(bookText).filter(Boolean));
+  const sameBook = (match) => (isbn && match.isbn === isbn) ||
+    (bookText(match.title) === bookText(title) &&
+      (match.creator ?? '').split(',').some((name) => authorNames.has(bookText(name))));
+  if (!work && !volume && (isbn || authorNames.size)) {
     const matches = await searchBooks(isbn || title, null, false);
-    const exact = matches.filter((match) => (isbn && match.isbn === isbn) ||
-      (bookText(match.title) === bookText(title) && creator && bookText(match.creator ?? '') === creator));
-    const works = exact.filter((match) => match.provider === 'openlibrary');
-    const volumes = exact.filter((match) => match.provider === 'googlebooks');
+    const works = matches.filter((match) => match.provider === 'openlibrary' && sameBook(match));
+    const volumes = matches.filter((match) => match.provider === 'googlebooks' && sameBook(match));
     if (works.length === 1) work = works[0].id;
-    if (!work && volumes.length === 1) volume = volumes[0].id;
+    if (volumes.length === 1) volume = volumes[0].id;
   }
-  const results = await Promise.allSettled([
+  const linked = await Promise.allSettled([
     work ? getWork(work).then((data) => synopsisText(data.description)) : '',
     volume ? getVolumeInfo(volume, key).then((data) => synopsisText(data?.description)) : '',
   ]);
-  return results.find((result) => result.status === 'fulfilled' && result.value)?.value ?? '';
+  const description = linked.find((result) => result.status === 'fulfilled' && result.value)?.value;
+  if (description) return description;
+
+  const fallback = await Promise.allSettled([
+    work ? cached(`edition-synopsis:${work}`, async () => {
+      const data = await getJSON(`https://openlibrary.org${work}/editions.json?limit=8`, libraryHeaders());
+      return (data.entries ?? []).map(({ description }) => synopsisText(description)).find(Boolean) ?? '';
+    }) : '',
+    key && (isbn || authorNames.size) ? cached(`google-synopsis:${isbn || title}:${author}`, async () => {
+      const matches = await searchGoogleBooks(isbn || title, key, author);
+      const exact = matches.filter(sameBook);
+      const summary = exact.find((match) => match.synopsis)?.synopsis;
+      if (summary) return summary;
+      const candidate = exact.find((match) => match.id !== volume);
+      return candidate ? synopsisText((await getVolumeInfo(candidate.id, key))?.description) : '';
+    }) : '',
+  ]);
+  return fallback.find((result) => result.status === 'fulfilled' && result.value)?.value ?? '';
 }
 
 export const releaseGroupId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 let nextMusicBrainzRequest = 0;
 
-async function musicBrainzAlbums(query, id) {
+async function musicBrainzReleases(type, query, id) {
+  const releaseKinds = type === 'album' ? ['Album', 'EP'] : ['Single'];
   const url = new URL(`https://musicbrainz.org/ws/2/release-group${id ? '/' + id : ''}`);
   url.searchParams.set('fmt', 'json');
   if (id) url.searchParams.set('inc', 'artist-credits+genres');
@@ -289,8 +342,11 @@ async function musicBrainzAlbums(query, id) {
     const words = title.split(' ').filter(Boolean);
     if (!words.length) return [];
     const last = words.pop();
-    const prefix = last.length >= 2 ? ` OR releasegroup:(${[...words, `${last}*`].join(' AND ')})` : '';
-    url.searchParams.set('query', `(releasegroup:"${title}"${prefix}) AND (primarytype:album OR primarytype:ep)${artist ? ` AND artist:"${artist}"` : ''}`);
+    const prefix = last.length >= 2 ? [...words, `${last}*`].join(' AND ') : '';
+    const kinds = releaseKinds.map((kind) => `primarytype:${kind.toLowerCase()}`).join(' OR ');
+    const titleMatch = `releasegroup:"${title}"${prefix ? ` OR releasegroup:(${prefix})` : ''}`;
+    const artistMatch = artist ? '' : ` OR artist:"${title}"${prefix ? ` OR artist:(${prefix})` : ''}`;
+    url.searchParams.set('query', `(${titleMatch}${artistMatch}) AND (${kinds})${artist ? ` AND artist:"${artist}"` : ''}`);
     url.searchParams.set('limit', '12');
   }
   const data = await cached(url.href, async () => {
@@ -301,7 +357,7 @@ async function musicBrainzAlbums(query, id) {
     return getJSON(url, { 'User-Agent': 'ScrapBOOK/1.0' });
   });
   return (id ? [data] : data['release-groups'] ?? []).filter((item) =>
-    releaseGroupId.test(item.id) && item.title && ['Album', 'EP'].includes(item['primary-type']))
+    releaseGroupId.test(item.id) && item.title && releaseKinds.includes(item['primary-type']))
     .map((item) => {
       const creator = (item['artist-credit'] ?? []).map((credit) => credit.name + (credit.joinphrase ?? '')).join('');
       const date = item['first-release-date'];
@@ -318,7 +374,7 @@ export async function searchITunes(type, query, id) {
   const url = new URL(`https://itunes.apple.com/${id ? 'lookup' : 'search'}`);
   const album = type === 'album';
   url.search = new URLSearchParams(id ? { id } : {
-    term: query, media: 'music', entity: album ? 'album' : 'song', limit: album ? '100' : '20',
+    term: query, media: 'music', entity: album ? 'album' : 'song', limit: album ? '100' : '60',
   });
   const { results } = await cached(url.href, () => getJSON(url));
   return results.filter((item) => album
@@ -329,6 +385,9 @@ export async function searchITunes(type, query, id) {
       provider: 'itunes',
       type,
       releaseKind: album ? (/\s[-–—]\s+ep$/i.test(item.collectionName ?? '') ? 'EP' : 'Album') : 'Single',
+      releaseDate: item.releaseDate?.slice(0, 10),
+      trackCount: album ? item.trackCount : undefined,
+      collectionName: album ? undefined : item.collectionName,
       id: String(album ? item.collectionId : item.trackId),
       title: album ? item.collectionName : item.trackName,
       creator: item.artistName,
@@ -339,17 +398,16 @@ export async function searchITunes(type, query, id) {
 }
 
 async function musicMatches(type, query, id) {
-  if (id && releaseGroupId.test(id)) return musicBrainzAlbums(query, id);
-  const album = type === 'album';
+  if (id && releaseGroupId.test(id)) return musicBrainzReleases(type, query, id);
   const [appleResult, musicBrainzResult] = await Promise.allSettled([
     searchITunes(type, query, id),
-    album && !id ? musicBrainzAlbums(query) : [],
+    id ? [] : musicBrainzReleases(type, query),
   ]);
-  if (appleResult.status === 'rejected' && (!album || id || musicBrainzResult.status === 'rejected')) {
+  if (appleResult.status === 'rejected' && (id || musicBrainzResult.status === 'rejected')) {
     throw appleResult.reason;
   }
   const matches = appleResult.status === 'fulfilled' ? appleResult.value : [];
-  if (!album || id) return matches;
+  if (id) return matches;
   const [titleQuery, artistQuery] = query.split(/\s+by\s+/i, 2).map(bookText);
   const term = titleQuery;
   const words = term.split(' ').filter(Boolean);
@@ -382,16 +440,19 @@ export async function lookupMedia(request, params, respond, searchPrivate) {
   const type = params.get('type');
   const query = params.get('q')?.trim();
   let id = params.get('id');
-  if (id === null && type === 'album' && query) {
+  const music = ['album', 'single'].includes(type);
+  if (id === null && music && query) {
     const link = URL.canParse(query) ? new URL(query) : null;
     if (link?.protocol === 'https:' && ['music.apple.com', 'itunes.apple.com'].includes(link.hostname)) {
-      id = link.pathname.match(/\/album\/(?:[^/]+\/)?(?:id)?(\d{1,12})\/?$/)?.[1] ?? null;
+      const releaseId = link.pathname.match(/\/album\/(?:[^/]+\/)?(?:id)?(\d{1,12})\/?$/)?.[1];
+      const trackId = (releaseId && link.searchParams.get('i')) ||
+        link.pathname.match(/\/song\/(?:[^/]+\/)?(?:id)?(\d{1,12})\/?$/)?.[1];
+      id = (type === 'album' ? releaseId : trackId) ?? null;
     }
   }
   const synopsisView = params.get('view') === 'synopsis';
-  const music = ['album', 'single'].includes(type);
   if (id !== null && ((!music && !['movie', 'tv'].includes(type)) ||
-      (!/^\d{1,12}$/.test(id) && !(type === 'album' && releaseGroupId.test(id))))) {
+      (!/^\d{1,12}$/.test(id) && !(music && releaseGroupId.test(id))))) {
     return respond(400, { error: 'Invalid catalog ID.' });
   }
   if (id === null && ((!music && !['book', 'movie', 'tv'].includes(type)) || !query ||
@@ -435,7 +496,7 @@ export async function lookupMedia(request, params, respond, searchPrivate) {
       matches = [...saved, ...(external.status === 'fulfilled' ? external.value : [])];
     } else {
       matches = type === 'book' ? await searchBooks(query, provider, autocomplete) :
-        await cached(`${type}:${query.toLowerCase()}`, () => searchScreen(type, query, token));
+        await cached(`${type}:suggest:${query.toLowerCase()}`, () => searchScreen(type, query, token, true));
     }
     if (type !== 'book') return respond(200, { matches });
     const enriched = combineBookGenres(matches);
