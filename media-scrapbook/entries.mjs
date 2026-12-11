@@ -142,8 +142,11 @@ function parseEntry(entry) {
   return withCatalogGenres(result);
 }
 
-export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
+export function createEntriesHandler(databaseURL, { hosted = false, namespace = 'public' } = {}) {
+  if (!/^(?:public|journal_[a-f0-9]{48})$/.test(namespace)) throw new Error('Invalid journal namespace');
   const sql = databaseURL ? neon(databaseURL) : null;
+  const tables = sql && Object.fromEntries(['entries', 'pages', 'front_page', 'recommendation_feedback', 'books']
+    .map((name) => [name, sql.unsafe(`${namespace}.scrapbook_${name}`)]));
   let schema;
 
   return async function handleEntries(request, response, { lookup = false, recommendations = false, covers = false } = {}) {
@@ -177,31 +180,33 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
 
     try {
       schema ??= sql.transaction([
-        sql`CREATE TABLE IF NOT EXISTS scrapbook_entries (
+        sql`SELECT pg_advisory_xact_lock(hashtext(${namespace}), 713901)`,
+        ...(namespace === 'public' ? [] : [sql`CREATE SCHEMA IF NOT EXISTS ${sql.unsafe(namespace)}`]),
+        sql`CREATE TABLE IF NOT EXISTS ${tables.entries} (
           id text PRIMARY KEY,
           entry jsonb,
           logged_at bigint NOT NULL
         )`,
-        sql`ALTER TABLE scrapbook_entries
+        sql`ALTER TABLE ${tables.entries}
           ADD COLUMN IF NOT EXISTS title text GENERATED ALWAYS AS (entry ->> 'title') STORED,
           ADD COLUMN IF NOT EXISTS date timestamptz GENERATED ALWAYS AS (to_timestamp(logged_at / 1000.0)) STORED`,
-        sql`CREATE TABLE IF NOT EXISTS scrapbook_pages (
+        sql`CREATE TABLE IF NOT EXISTS ${tables.pages} (
           id text PRIMARY KEY,
           title text NOT NULL,
           created_at bigint NOT NULL
         )`,
-        sql`CREATE TABLE IF NOT EXISTS scrapbook_front_page (
+        sql`CREATE TABLE IF NOT EXISTS ${tables.front_page} (
           id text PRIMARY KEY,
           page jsonb NOT NULL
         )`,
-        sql`CREATE TABLE IF NOT EXISTS scrapbook_recommendation_feedback (
+        sql`CREATE TABLE IF NOT EXISTS ${tables.recommendation_feedback} (
           media_type text NOT NULL,
           provider text NOT NULL,
           catalog_id text NOT NULL,
           item jsonb NOT NULL,
           PRIMARY KEY (media_type, provider, catalog_id)
         )`,
-        sql`CREATE TABLE IF NOT EXISTS scrapbook_books (
+        sql`CREATE TABLE IF NOT EXISTS ${tables.books} (
           id text PRIMARY KEY,
           isbn text UNIQUE,
           work_key text,
@@ -212,8 +217,8 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
           cover text NOT NULL,
           genres jsonb NOT NULL
         )`,
-        sql`CREATE INDEX IF NOT EXISTS scrapbook_books_work_key ON scrapbook_books (work_key)`,
-        sql`ALTER TABLE scrapbook_books
+        sql`CREATE INDEX IF NOT EXISTS scrapbook_books_work_key ON ${tables.books} (work_key)`,
+        sql`ALTER TABLE ${tables.books}
           ADD COLUMN IF NOT EXISTS genre_evidence jsonb NOT NULL DEFAULT '{}'::jsonb`,
       ]).catch((error) => {
         schema = undefined;
@@ -221,14 +226,14 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
       });
       await schema;
 
-      if (lookup) return lookupMedia(request, query, respond, (term) => searchBookCatalog(sql, term));
+      if (lookup) return lookupMedia(request, query, respond, (term) => searchBookCatalog(sql, tables, term));
 
       if (covers) {
         const ids = [...new Set(query.getAll('id'))];
         if (ids.length < 1 || ids.length > 2 || ids.some((id) => !idPattern.test(id))) {
           return respond(400, { error: 'Choose up to two valid entries.' });
         }
-        const rows = await sql`SELECT id, entry->>'cover' AS cover FROM scrapbook_entries
+        const rows = await sql`SELECT id, entry->>'cover' AS cover FROM ${tables.entries}
           WHERE id = ANY(${ids}::text[]) AND entry->>'cover' LIKE 'data:image/%'`;
         return respond(200, rows);
       }
@@ -246,9 +251,9 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
         const requestedDay = query.get('day');
         const day = /^\d{1,6}$/.test(requestedDay ?? '') ? Number(requestedDay) : undefined;
         const [rows, dismissals] = await Promise.all([
-          sql`SELECT entry - 'note' - 'cover' AS entry FROM scrapbook_entries
+          sql`SELECT entry - 'note' - 'cover' AS entry FROM ${tables.entries}
             WHERE entry->>'type' = ANY(${mediaTypes}::text[]) ORDER BY logged_at DESC`,
-          sql`SELECT item FROM scrapbook_recommendation_feedback WHERE media_type = ANY(${mediaTypes}::text[])`,
+          sql`SELECT item FROM ${tables.recommendation_feedback} WHERE media_type = ANY(${mediaTypes}::text[])`,
         ]);
         try {
           const history = rows.map(({ entry }) => entry);
@@ -265,17 +270,17 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
 
       if (request.method === 'GET') {
         if (frontPage) {
-          const [saved] = await sql`SELECT page FROM scrapbook_front_page WHERE id = 'front'`;
+          const [saved] = await sql`SELECT page FROM ${tables.front_page} WHERE id = 'front'`;
           return respond(200, saved?.page ?? null);
         }
         if (pages) {
-          return respond(200, await sql`SELECT id, title FROM scrapbook_pages ORDER BY created_at, id`);
+          return respond(200, await sql`SELECT id, title FROM ${tables.pages} ORDER BY created_at, id`);
         }
         const id = query.get('id');
         if (id !== null && !idPattern.test(id)) return respond(400, { error: 'Invalid entry ID.' });
         const rows = await sql`SELECT CASE WHEN entry->>'cover' LIKE 'data:image/%'
           THEN entry || '{"cover":"","hasPastedCover":true}'::jsonb ELSE entry END AS entry
-          FROM scrapbook_entries WHERE entry IS NOT NULL AND (${id}::text IS NULL OR id = ${id})
+          FROM ${tables.entries} WHERE entry IS NOT NULL AND (${id}::text IS NULL OR id = ${id})
           ORDER BY logged_at DESC`;
         if (id !== null) return rows.length ? respond(200, withCatalogGenres(rows[0].entry)) :
           respond(404, { error: 'Entry not found.' });
@@ -286,13 +291,13 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
         const id = query.get('id');
         if (!idPattern.test(id ?? '')) return respond(400, { error: 'Invalid entry ID.' });
         if (query.get('action') === 'undo-want-to-try') {
-          const [removed] = await sql`UPDATE scrapbook_entries SET entry = NULL WHERE id = ${id}
+          const [removed] = await sql`UPDATE ${tables.entries} SET entry = NULL WHERE id = ${id}
             AND (entry IS NULL OR entry->>'status' = 'Want to try') RETURNING id`;
           if (!removed) return respond(409, { error: 'This entry is no longer on Want to Try.' });
           return respond(200, { deleted: true });
         }
         // Keep the ID so a retried browser import cannot restore a deleted entry.
-        await sql`UPDATE scrapbook_entries SET entry = NULL WHERE id = ${id}`;
+        await sql`UPDATE ${tables.entries} SET entry = NULL WHERE id = ${id}`;
         return respond(200, { deleted: true });
       }
 
@@ -325,11 +330,11 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
         if (!item?.catalog) return respond(400, { error: 'A valid catalog recommendation is required.' });
         const { type, title, creator, year, catalog, catalogGenres, genres, tmdbKeywords } = item;
         if (action === 'undo-dismiss-recommendation') {
-          await sql`DELETE FROM scrapbook_recommendation_feedback WHERE media_type = ${type}
+          await sql`DELETE FROM ${tables.recommendation_feedback} WHERE media_type = ${type}
             AND provider = ${catalog.provider} AND catalog_id = ${catalog.id}`;
           return respond(200, { dismissed: false });
         }
-        await sql`INSERT INTO scrapbook_recommendation_feedback (media_type, provider, catalog_id, item)
+        await sql`INSERT INTO ${tables.recommendation_feedback} (media_type, provider, catalog_id, item)
           VALUES (${type}, ${catalog.provider}, ${catalog.id},
             ${JSON.stringify({ type, title, creator, year, catalog, catalogGenres, genres, tmdbKeywords })}::jsonb)
           ON CONFLICT (media_type, provider, catalog_id) DO UPDATE SET item = EXCLUDED.item`;
@@ -338,7 +343,7 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
       if (frontPage) {
         const page = parseFrontPage(payload);
         if (!page) return respond(400, { error: 'Check the front page text and drawing size.' });
-        await sql`INSERT INTO scrapbook_front_page (id, page) VALUES ('front', ${JSON.stringify(page)}::jsonb)
+        await sql`INSERT INTO ${tables.front_page} (id, page) VALUES ('front', ${JSON.stringify(page)}::jsonb)
           ON CONFLICT (id) DO UPDATE SET page = EXCLUDED.page`;
         return respond(200, { saved: true });
       }
@@ -353,12 +358,12 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
         const rows = await sql`SELECT id, jsonb_build_object(
           'type', entry->'type', 'title', entry->'title', 'year', entry->'year',
           'creator', entry->'creator', 'catalog', entry->'catalog'
-        ) AS identity FROM scrapbook_entries WHERE id = ANY(${ids}::text[])
+        ) AS identity FROM ${tables.entries} WHERE id = ANY(${ids}::text[])
           AND entry->>'type' IN ('movie', 'tv')`;
         const outcomes = await Promise.allSettled(rows.map(async ({ id, identity }) => {
           const patch = await screenGenresForEntry(identity, token);
           if (!patch) return null;
-          const [updated] = await sql`UPDATE scrapbook_entries
+          const [updated] = await sql`UPDATE ${tables.entries}
             SET entry = entry || ${JSON.stringify(patch)}::jsonb
             WHERE id = ${id} AND jsonb_build_object(
               'type', entry->'type', 'title', entry->'title', 'year', entry->'year',
@@ -377,10 +382,10 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
           return respond(400, { error: 'Enter a page name of 1–80 characters.' });
         }
         if (rename === true) {
-          const [page] = await sql`UPDATE scrapbook_pages SET title = ${title.trim()} WHERE id = ${id} RETURNING id`;
+          const [page] = await sql`UPDATE ${tables.pages} SET title = ${title.trim()} WHERE id = ${id} RETURNING id`;
           if (!page) return respond(404, { error: 'Page not found.' });
         } else {
-          await sql`INSERT INTO scrapbook_pages (id, title, created_at)
+          await sql`INSERT INTO ${tables.pages} (id, title, created_at)
             VALUES (${id}, ${title.trim()}, ${Date.now()}) ON CONFLICT (id) DO NOTHING`;
         }
         return respond(200, { id });
@@ -391,27 +396,27 @@ export function createEntriesHandler(databaseURL, { hosted = false } = {}) {
       const entry = parseEntry(payload);
       if (!entry) return respond(400, { error: 'Check the title, rating, and entry details.' });
       if (request.method === 'PATCH' && payload.preserveCover === true && !entry.cover) {
-        const [existing] = await sql`SELECT entry->>'cover' AS cover FROM scrapbook_entries WHERE id = ${entry.id}`;
+        const [existing] = await sql`SELECT entry->>'cover' AS cover FROM ${tables.entries} WHERE id = ${entry.id}`;
         if (existing?.cover && validCover(existing.cover)) entry.cover = existing.cover;
       }
       if (entry.pageId) {
-        const [page] = await sql`SELECT id FROM scrapbook_pages WHERE id = ${entry.pageId}`;
+        const [page] = await sql`SELECT id FROM ${tables.pages} WHERE id = ${entry.pageId}`;
         if (!page) return respond(400, { error: 'The selected page does not exist.' });
       }
       if (entry.type === 'book') {
         const editing = request.method === 'PATCH';
-        const saved = await saveBookEntry(sql, entry, editing);
+        const saved = await saveBookEntry(sql, tables, entry, editing);
         if (editing && !saved) return respond(404, { error: 'Entry not found.' });
         return respond(200, { id: entry.id, entry: withoutPastedCover(withCatalogGenres(saved)) });
       }
       if (request.method === 'PATCH') {
-        const [updated] = await sql`UPDATE scrapbook_entries
+        const [updated] = await sql`UPDATE ${tables.entries}
           SET entry = ${JSON.stringify(entry)}::jsonb || jsonb_build_object('date', logged_at)
           WHERE id = ${entry.id} AND entry IS NOT NULL RETURNING id`;
         if (!updated) return respond(404, { error: 'Entry not found.' });
         return respond(200, { id: entry.id });
       }
-      await sql`INSERT INTO scrapbook_entries (id, entry, logged_at)
+      await sql`INSERT INTO ${tables.entries} (id, entry, logged_at)
         VALUES (${entry.id}, ${JSON.stringify(entry)}::jsonb, ${entry.date})
         ON CONFLICT (id) DO NOTHING`;
       return respond(200, { id: entry.id });

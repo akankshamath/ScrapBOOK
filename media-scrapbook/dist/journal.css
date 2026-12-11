@@ -164,6 +164,7 @@
 }
 .front-page-reading p { white-space: pre-wrap; }
 .front-page-reading p:empty { display: none; }
+.front-page-privacy { color: #693b49; font-size: .78rem; pointer-events: none; }
 .front-page-written-note { font-family: "Caveat", cursive; font-size: 1.45rem; }
 .front-page-form {
   position: absolute;

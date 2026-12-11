@@ -57,7 +57,7 @@ const lookupResults = $('#lookupResults');
 const lookupStatus = $('#lookupStatus');
 const lookupSourceToggle = $('#lookupSourceToggle');
 let active = 'front';
-const activeSectionKey = 'little-scrapbook-active-section';
+let activeSectionKey = 'little-scrapbook-active-section';
 let activeSectionLoaded = false;
 let leftPageCapacity = 8;
 const previousPage = $('#previousPage');
@@ -343,6 +343,7 @@ function renderFrontPage() {
   const editing = front && frontPageEditing;
   const textEditing = editing && frontTextEditing;
   frontPageToolbar.hidden = !front;
+  $('#frontPagePrivacy').hidden = !front || items.length > 0;
   frontPageReading.hidden = !front || textEditing;
   frontPageForm.hidden = !textEditing;
   editFrontPage.hidden = editing;
@@ -516,13 +517,13 @@ async function loadEntries() {
       storageMode = 'unavailable';
       items = [];
       pages = [];
-      storageStatus.textContent = response.status === 403
+      journalStartup.textContent = response.status === 403
         ? 'This journal is only available to its owner.'
         : 'Your session could not be verified. Sign in again.';
       return;
     }
     const data = await response.json();
-    if (response.status === 503 && data.code === 'neon_unconfigured') {
+    if (!clerk && response.status === 503 && data.code === 'neon_unconfigured') {
       storageMode = 'browser';
       storageStatus.textContent = 'Saved in this browser. Neon is not configured.';
       return;
@@ -530,7 +531,8 @@ async function loadEntries() {
     if (!response.ok || !Array.isArray(data)) throw new Error('Database unavailable');
 
     const migrationKey = 'little-scrapbook-neon-imported-v2';
-    const migrating = (items.length || pages.length) && !localStorage.getItem(migrationKey);
+    const canImportLegacy = !clerk || response.headers.get('X-Scrapbook-Legacy-Owner') === '1';
+    const migrating = canImportLegacy && (items.length || pages.length) && !localStorage.getItem(migrationKey);
     if (migrating) {
       for (const page of pages) {
         if (!(await postJSON(pagesPath, page)).ok) throw new Error('Page import incomplete');
@@ -552,12 +554,15 @@ async function loadEntries() {
     storageStatus.textContent = '';
   } catch {
     storageMode = 'unavailable';
-    storageStatus.textContent = 'Could not load Neon entries. Reload to retry.';
+    journalStartup.textContent = 'Could not load Neon entries. Reload to retry.';
   } finally {
-    if (storageMode === 'neon' || storageMode === 'browser') restoreActiveSection();
-    render();
-    journalStartup.hidden = true;
-    $('.desk').hidden = false;
+    const canOpenJournal = storageMode === 'neon' || storageMode === 'browser';
+    if (canOpenJournal) {
+      restoreActiveSection();
+      render();
+    }
+    journalStartup.hidden = canOpenJournal;
+    $('.desk').hidden = !canOpenJournal;
   }
 }
 
@@ -2431,6 +2436,8 @@ async function start() {
         return;
       }
       clerk.mountUserButton($('#clerkAccount'));
+      const accountId = clerk.user?.id ?? clerk.session.user?.id;
+      if (accountId) activeSectionKey += `:${accountId}`;
       const initialSessionId = clerk.session.id;
       clerk.addListener(({ session }) => {
         if (session?.id !== initialSessionId) location.reload();

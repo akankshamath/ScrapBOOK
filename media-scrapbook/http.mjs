@@ -16,6 +16,7 @@ function digest(value) {
 
 export function createScrapbookHandler({ databaseURL, hosted = false, password, clerk = {} }) {
   const entries = createEntriesHandler(databaseURL, { hosted });
+  const accountJournals = new Map();
   const { publishableKey, secretKey, ownerId } = clerk;
   const clerkEnabled = Boolean(publishableKey || secretKey || ownerId);
   const clerkClient = publishableKey && secretKey && /^user_[a-z0-9]+$/i.test(ownerId ?? '')
@@ -48,6 +49,7 @@ export function createScrapbookHandler({ databaseURL, hosted = false, password, 
     const isRecommendations = url.pathname === '/api/recommendations';
     const isCovers = url.pathname === '/api/entry-covers';
     if (isLookup || isRecommendations || isCovers || route === 'entries' || url.pathname === '/api/entries') {
+      let handleEntries = entries;
       if (clerkEnabled) {
         if (!clerkClient) return response.writeHead(503).end('Clerk is not configured.');
         const authorization = request.headers.authorization;
@@ -61,12 +63,23 @@ export function createScrapbookHandler({ databaseURL, hosted = false, password, 
             authorizedParties: [origin],
           });
           if (!state.isAuthenticated) return response.writeHead(401).end('Sign in first.');
-          if (state.toAuth().userId !== ownerId) return response.writeHead(403).end('Owner access only.');
+          const { userId } = state.toAuth();
+          if (!userId) return response.writeHead(401).end('Sign in first.');
+          if (userId === ownerId) {
+            response.setHeader('X-Scrapbook-Legacy-Owner', '1');
+          } else {
+            const namespace = `journal_${digest(userId).toString('hex').slice(0, 48)}`;
+            if (!accountJournals.has(namespace)) {
+              if (accountJournals.size >= 100) accountJournals.delete(accountJournals.keys().next().value);
+              accountJournals.set(namespace, createEntriesHandler(databaseURL, { hosted, namespace }));
+            }
+            handleEntries = accountJournals.get(namespace);
+          }
         } catch {
           return response.writeHead(401).end('Could not verify your session.');
         }
       }
-      return entries(request, response, { lookup: isLookup, recommendations: isRecommendations, covers: isCovers });
+      return handleEntries(request, response, { lookup: isLookup, recommendations: isRecommendations, covers: isCovers });
     }
 
     const filename = route ?? (url.pathname === '/' ? 'index.html' : url.pathname.slice(1));

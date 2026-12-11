@@ -21,14 +21,14 @@ export function isbn13(value) {
   return checksum(clean.slice(0, 12)) === Number(clean[12]) ? clean : null;
 }
 
-export async function searchBookCatalog(sql, search) {
+export async function searchBookCatalog(sql, tables, search) {
   const isbn = isbn13(search);
   const words = bookText(search).split(' ').filter(Boolean);
   if (!words.length) return [];
   return sql`SELECT id, title, author AS creator, year,
     CASE WHEN length(cover) <= 350000 THEN cover ELSE '' END AS cover,
     genres, genre_evidence AS "genreEvidence", isbn, 'private' AS provider
-    FROM scrapbook_books
+    FROM ${tables.books}
     WHERE CASE WHEN ${isbn}::text IS NOT NULL THEN isbn = ${isbn}
       ELSE NOT EXISTS (
         SELECT 1 FROM unnest(${words}::text[]) AS term(word)
@@ -37,7 +37,7 @@ export async function searchBookCatalog(sql, search) {
     ORDER BY (isbn IS NOT NULL) DESC, id LIMIT 6`;
 }
 
-export async function saveBookEntry(sql, entry, editing) {
+export async function saveBookEntry(sql, tables, entry, editing) {
   const title = bookText(entry.title);
   const author = bookText(entry.creator);
   const searchText = `${title} ${author}`;
@@ -50,13 +50,13 @@ export async function saveBookEntry(sql, entry, editing) {
     sql`SELECT pg_advisory_xact_lock(17938426)`,
     sql`WITH eligible AS (
         SELECT 1 WHERE CASE WHEN ${editing} THEN EXISTS (
-          SELECT 1 FROM scrapbook_entries WHERE id = ${entry.id} AND entry IS NOT NULL
-        ) ELSE NOT EXISTS (SELECT 1 FROM scrapbook_entries WHERE id = ${entry.id}) END
+          SELECT 1 FROM ${tables.entries} WHERE id = ${entry.id} AND entry IS NOT NULL
+        ) ELSE NOT EXISTS (SELECT 1 FROM ${tables.entries} WHERE id = ${entry.id}) END
       ), work AS (
-        SELECT id, isbn FROM scrapbook_books WHERE work_key = ${workKey}
+        SELECT id, isbn FROM ${tables.books} WHERE work_key = ${workKey}
       ), matched AS (
         SELECT COALESCE(
-          (SELECT id FROM scrapbook_books WHERE isbn = ${isbn}),
+          (SELECT id FROM ${tables.books} WHERE isbn = ${isbn}),
           (SELECT id FROM work WHERE isbn IS NULL AND
             (${isbn}::text IS NULL OR NOT EXISTS (SELECT 1 FROM work WHERE isbn IS NOT NULL)) LIMIT 1),
           (SELECT min(id) FROM work HAVING count(*) = 1 AND ${isbn}::text IS NULL),
@@ -64,7 +64,7 @@ export async function saveBookEntry(sql, entry, editing) {
             THEN ${id} || ':unspecified' ELSE ${id} END
         ) AS id
       ), book AS (
-        INSERT INTO scrapbook_books (id, isbn, work_key, search_text, title, author, year, cover, genres, genre_evidence)
+        INSERT INTO ${tables.books} (id, isbn, work_key, search_text, title, author, year, cover, genres, genre_evidence)
         SELECT matched.id, ${isbn}, ${workKey}, ${searchText}, ${entry.title}, ${entry.creator},
           ${entry.year || null}, ${entry.cover}, ${JSON.stringify(entry.genres ?? [])}::jsonb,
           ${JSON.stringify(entry.genreEvidence ?? {})}::jsonb
@@ -91,7 +91,7 @@ export async function saveBookEntry(sql, entry, editing) {
           ), '{}'::jsonb)
         RETURNING id, genres, genre_evidence
       ), saved AS (
-        INSERT INTO scrapbook_entries (id, entry, logged_at)
+        INSERT INTO ${tables.entries} (id, entry, logged_at)
         SELECT ${entry.id}, ${JSON.stringify(entry)}::jsonb ||
           jsonb_build_object('bookId', book.id, 'genres', CASE
             WHEN ${editing} OR ${Boolean(entry.genres?.length)} THEN ${JSON.stringify(entry.genres ?? [])}::jsonb
@@ -106,7 +106,7 @@ export async function saveBookEntry(sql, entry, editing) {
       )
       SELECT entry FROM saved
       UNION ALL
-      SELECT entry FROM scrapbook_entries WHERE id = ${entry.id}
+      SELECT entry FROM ${tables.entries} WHERE id = ${entry.id}
         AND NOT ${editing} AND NOT EXISTS (SELECT 1 FROM saved)`,
   ]);
   return rows[0]?.entry;
